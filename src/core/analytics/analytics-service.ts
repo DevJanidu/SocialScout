@@ -81,10 +81,7 @@ export class CampaignAndAnalyticsService {
 
     const activeAgents = agentsList.filter((a) => a.status === 'running').length;
     const connectedAiEngines = aiConns.filter(
-      (c) =>
-        c.enabled &&
-        c.authState === 'authenticated' &&
-        (c.status === 'ready' || c.status === 'quota_exhausted')
+      (c) => c.enabled && c.authState === 'authenticated' && c.status === 'ready'
     ).length;
     const connectedSocialAccounts = Number(socialCountRes[0]?.count ?? 0);
     const businessesDiscovered = Number(bizCountRes[0]?.count ?? 0);

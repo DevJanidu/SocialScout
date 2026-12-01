@@ -203,6 +203,7 @@ export const IPC_CHANNELS = {
   REL_LIST: 'relationships:list',
   REL_UPDATE_STAGE: 'relationships:updateStage',
   REL_RECORD_SIGNAL: 'relationships:recordSignal',
+  REL_BACKFILL_QUEUE: 'relationships:backfillQueue',
 } as const;
 
 type WorkSessionSnapshotDTO = import('../core/workflow/work-session-service').WorkSessionSnapshot;
@@ -469,6 +470,7 @@ export interface AgentOSBridge {
     list: (stage?: string) => Promise<BusinessRelationshipDTOType[]>;
     updateStage: (businessId: string, stage: RelationshipPipelineStageType, reason?: string) => Promise<BusinessRelationshipDTOType | null>;
     recordSignal: (businessId: string, signalType: 'reply' | 'dm' | 'interest') => Promise<BusinessRelationshipDTOType | null>;
+    backfillQueue: (limit?: number) => Promise<{ businessesProcessed: number; likesPrepared: number; commentsPrepared: number; profileReviewsPrepared: number }>;
   };
   logs: {
     list: (filters?: { level?: string; category?: string; limit?: number }) => Promise<ActivityLogDTO[]>;

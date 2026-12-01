@@ -264,10 +264,10 @@ export function Select({
   ...props
 }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <div className={cn('relative inline-flex items-center', className?.includes('w-full') && 'w-full')}>
+    <div className={cn('relative inline-flex max-w-full min-w-0 items-center', className?.includes('w-full') && 'w-full')}>
       <select
         className={cn(
-          'h-[38px] appearance-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] pl-3 pr-9 text-[14px] text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none cursor-pointer',
+          'h-[38px] max-w-full min-w-0 truncate appearance-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] pl-3 pr-9 text-[14px] text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none cursor-pointer',
           className
         )}
         {...props}

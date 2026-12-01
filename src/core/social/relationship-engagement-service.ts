@@ -632,4 +632,62 @@ export class RelationshipEngagementService {
       updatedAt: String(r.updated_at),
     };
   }
+
+  /**
+   * One-click historical backfill (BL-004): prepares genuine engagement drafts or
+   * clearly labeled assisted profile-review tasks for eligible qualified leads.
+   */
+  async prepareQueueForQualifiedLeads(limit = 30): Promise<{
+    businessesProcessed: number;
+    likesPrepared: number;
+    commentsPrepared: number;
+    profileReviewsPrepared: number;
+  }> {
+    const res = await this.dbCtx.pool.query<{
+      business_id: string;
+      primary_platform: string | null;
+      instagram_url: string | null;
+      tiktok_url: string | null;
+    }>(
+      `SELECT l.business_id, l.primary_platform, b.instagram_url, b.tiktok_url
+       FROM leads l
+       JOIN businesses b ON b.id = l.business_id
+       WHERE l.stage IN ('qualified', 'audited')
+         AND l.crm_stage = 'qualified'
+         AND l.do_not_contact = FALSE
+         AND COALESCE(l.rejection_reason, '') = ''
+       ORDER BY l.score DESC, l.updated_at DESC
+       LIMIT $1`,
+      [Math.max(1, Math.min(100, limit))]
+    );
+
+    let businessesProcessed = 0;
+    let likesPrepared = 0;
+    let commentsPrepared = 0;
+    let profileReviewsPrepared = 0;
+
+    for (const row of res.rows) {
+      const platforms: Array<'instagram' | 'tiktok'> = [];
+      if (row.instagram_url || row.primary_platform === 'instagram' || row.primary_platform === 'both') {
+        platforms.push('instagram');
+      }
+      if (row.tiktok_url || row.primary_platform === 'tiktok' || row.primary_platform === 'both') {
+        platforms.push('tiktok');
+      }
+      if (platforms.length === 0) continue;
+      businessesProcessed += 1;
+      for (const platform of platforms) {
+        const out = await this.prepareEngagementForBusiness({
+          businessId: row.business_id,
+          platform,
+          sessionId: null,
+        });
+        likesPrepared += out.likesPrepared;
+        commentsPrepared += out.commentsPrepared;
+        profileReviewsPrepared += out.profileReviewsPrepared;
+      }
+    }
+
+    return { businessesProcessed, likesPrepared, commentsPrepared, profileReviewsPrepared };
+  }
 }

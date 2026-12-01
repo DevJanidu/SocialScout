@@ -603,6 +603,11 @@ export function registerIpcHandlers(
       z.enum(['reply', 'dm', 'interest']).parse(signalType)
     )
   );
+  handleSafe(IPC_CHANNELS.REL_BACKFILL_QUEUE, (limit?: unknown) =>
+    runtime.relationships.prepareQueueForQualifiedLeads(
+      limit !== undefined ? z.number().int().min(1).max(100).parse(limit) : 30
+    )
+  );
 
   // Logs
   handleSafe(IPC_CHANNELS.LOGS_LIST, (filters?: unknown) => {

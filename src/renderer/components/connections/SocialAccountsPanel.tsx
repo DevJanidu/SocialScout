@@ -436,15 +436,7 @@ export function SocialAccountsPanel() {
             <RefreshCw className={cn('h-3.5 w-3.5', refreshZernioMut.isPending && 'animate-spin')} />
             Refresh accounts
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setRoute('integrations')}
-            className="text-[13px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
-          >
-            Connect Zernio in Apps & Tools →
-          </button>
-        )}
+        ) : null}
       </div>
 
       {/* Account Management, Permissions & Connection Details Modal */}

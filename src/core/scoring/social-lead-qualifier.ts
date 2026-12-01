@@ -344,7 +344,8 @@ export class SocialLeadQualifierAndCrmService {
     const opportunityScore = Math.min(100, reasons.reduce((s, r) => s + r.points, 0));
 
     // Social-first strict gate: MUST have an IG or TikTok profile, verified identity,
-    // genuine website opportunity (no strong existing website), and meet score threshold
+    // genuine website opportunity (no strong existing website, no unverified inaccessible site),
+    // and meet score threshold
     let qualified = true;
     let rejectionReason: string | null = null;
     if (!primaryPlatform) {
@@ -353,6 +354,9 @@ export class SocialLeadQualifierAndCrmService {
     } else if (verConf < 45) {
       qualified = false;
       rejectionReason = `Insufficient business identity verification evidence (${verConf}/100).`;
+    } else if (websiteStatus === 'inaccessible_or_unverified') {
+      qualified = false;
+      rejectionReason = 'Website was temporarily inaccessible or unverified — requires re-check before qualifying as a redesign opportunity.';
     } else if (websiteStatus === 'professional_website') {
       qualified = false;
       rejectionReason = `Existing website is already strong (${websiteQualityScore}/100 with HTTPS, mobile, and booking).`;

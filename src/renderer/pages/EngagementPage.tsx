@@ -136,6 +136,21 @@ export function EngagementPage() {
     },
   });
 
+  const backfillMut = useMutation({
+    mutationFn: () => getApi().relationships.backfillQueue(30),
+    onSuccess: (res) => {
+      invalidate();
+      const total = res.likesPrepared + res.commentsPrepared + res.profileReviewsPrepared;
+      pushToast(
+        'success',
+        total > 0
+          ? `Prepared ${res.likesPrepared} likes, ${res.commentsPrepared} comments, and ${res.profileReviewsPrepared} assisted profile reviews across ${res.businessesProcessed} qualified businesses.`
+          : 'All eligible qualified businesses already have engagement items prepared.'
+      );
+    },
+    onError: (err) => pushToast('error', String(err)),
+  });
+
   const allQueue = queueQ.data ?? [];
   const igQueue = allQueue.filter((i) => i.platform === 'instagram' && i.actionType !== 'outreach');
   const ttQueue = allQueue.filter((i) => i.platform === 'tiktok' && i.actionType !== 'outreach');
@@ -144,6 +159,9 @@ export function EngagementPage() {
   const preparedCount = allQueue.filter((i) => i.status === 'prepared').length;
   const confirmedCount = allQueue.filter((i) => i.status === 'confirmed').length;
   const relationships = relsQ.data ?? [];
+  const activeRelationshipsCount = relationships.filter(
+    (r) => r.stage !== 'not_interested' && r.stage !== 'do_not_contact'
+  ).length;
 
   const renderQueueCards = (items: typeof allQueue, emptyTitle: string) => {
     if (items.length === 0) {
@@ -151,7 +169,12 @@ export function EngagementPage() {
         <EmptyState
           icon={MessageSquare}
           title={emptyTitle}
-          description="Qualified businesses with accessible Instagram or TikTok posts will automatically appear here (up to 2 likes and 2 contextual comments per business)."
+          description="Prepare genuine engagement drafts or assisted profile-review tasks for your qualified Instagram and TikTok businesses."
+          action={
+            <Button variant="default" size="sm" disabled={backfillMut.isPending} onClick={() => backfillMut.mutate()}>
+              {backfillMut.isPending ? 'Preparing...' : 'Prepare Engagement for Qualified Leads'}
+            </Button>
+          }
         />
       );
     }
@@ -169,8 +192,14 @@ export function EngagementPage() {
                     <span className="text-[15px] font-semibold text-[var(--text-primary)]">
                       {item.businessName}
                     </span>
-                    <Badge tone={item.actionType === 'like' ? 'info' : item.actionType === 'outreach' ? 'success' : 'warning'}>
-                      {item.actionType === 'like' ? 'Suggested Like' : item.actionType === 'outreach' ? 'Outreach Draft' : 'Contextual Comment'}
+                    <Badge tone={item.actionType === 'like' ? 'info' : item.actionType === 'outreach' ? 'success' : item.actionType === 'profile_review' ? 'neutral' : 'warning'}>
+                      {item.actionType === 'like'
+                        ? 'Suggested Like'
+                        : item.actionType === 'outreach'
+                          ? 'Outreach Draft'
+                          : item.actionType === 'profile_review'
+                            ? 'Assisted Profile Review'
+                            : 'Contextual Comment'}
                     </Badge>
                     <Badge tone={item.status === 'confirmed' ? 'success' : item.status === 'skipped' ? 'neutral' : 'info'}>
                       {item.status === 'confirmed' ? 'Confirmed' : item.status === 'skipped' ? 'Skipped' : 'Prepared (Assisted)'}
@@ -256,9 +285,12 @@ export function EngagementPage() {
         title="Engagement & Relationships"
         subtitle="Build genuine relationships on Instagram and TikTok before outreach. Prepared actions are clearly separated from confirmed interactions."
         actions={
-          <div className="flex items-center gap-2 text-[12.5px]">
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
             <Badge tone="info">Prepared: {preparedCount}</Badge>
             <Badge tone="success">Confirmed: {confirmedCount}</Badge>
+            <Button variant="secondary" size="sm" disabled={backfillMut.isPending} onClick={() => backfillMut.mutate()}>
+              {backfillMut.isPending ? 'Preparing...' : 'Prepare Engagement'}
+            </Button>
           </div>
         }
       />
@@ -270,7 +302,7 @@ export function EngagementPage() {
             { id: 'instagram_queue', label: `Instagram Queue (${igQueue.length})` },
             { id: 'tiktok_queue', label: `TikTok Queue (${ttQueue.length})` },
             { id: 'outreach', label: `Outreach Drafts (${outreachQueue.length})` },
-            { id: 'pipeline', label: `Relationship Pipeline (${relationships.length})` },
+            { id: 'pipeline', label: `Relationship Pipeline (${activeRelationshipsCount})` },
           ] as Array<{ id: WorkspaceTab; label: string }>
         ).map((t) => (
           <button

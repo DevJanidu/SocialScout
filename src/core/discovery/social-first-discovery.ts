@@ -137,6 +137,26 @@ const INVALID_PLATFORM_TITLES = new Set([
 const NON_BUSINESS_TITLE_REGEX =
   /\b(how to|tips for|managing |guide to|tutorial|routine|pov:|day in the life|grwm|get ready with me|why your|top \d+|best \d+|ways to|secret to|things you|before and after|watch this|subscribe|follow me)\b/i;
 
+export function sanitizeBusinessName(raw: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let cleaned = raw
+    .replace(/\(@[^)]+\).*$/i, '')
+    .replace(/\s*[|•·–—]\s*(Instagram|TikTok|photos and videos|Make Your Day).*$/i, '')
+    .replace(/^\s*(Instagram|TikTok)\s*[-:|•·]\s*/i, '')
+    .split(/\s*[|•·]\s*/)[0]
+    .replace(/\s+[-–—]\s+(best|top|premium|leading|official|book|luxury|award|#1)\b.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length > 70) {
+    cleaned = cleaned.split(/\s+[-–—]\s+/)[0].trim();
+  }
+  const norm = cleaned.toLowerCase();
+  if (!cleaned || cleaned.length < 2 || INVALID_PLATFORM_TITLES.has(norm)) {
+    return null;
+  }
+  return cleaned.slice(0, 80);
+}
+
 const BUSINESS_SIGNAL_REGEX =
   /\b(salon|studio|spa|barber|barbershop|hair|nail|nails|beauty|lash|lashes|brow|brows|cafe|café|coffee|bakery|restaurant|bistro|kitchen|detailing|auto|car wash|clinic|aesthetics|medspa|massage|grooming|clean|cleaning|landscaping|fitness|pilates|yoga|photo|photography|plumbing|roofing|florist|boutique|shop|store|llc|ltd|inc|booking|book now|appointments|dm to book|whatsapp|located in|open daily)\b/i;
 
@@ -421,7 +441,8 @@ export class SocialFirstDiscoveryService {
           : 'basic_category';
       const brandFilter = cols.has('brand') ? 'AND brand IS NULL' : '';
 
-      // 1. Primary query: genuine local businesses that already publish an IG or TikTok URL in Overture `socials`
+      // 1. Primary query: genuine local businesses that publish an IG or TikTok URL in Overture `socials`,
+      // strictly prioritizing businesses WITHOUT an independent website first (BL-001)
       const sql = `
         SELECT id, names.primary AS business_name, ${catExpr} AS primary_category,
                confidence, websites, socials, phones, emails, addresses
@@ -431,7 +452,7 @@ export class SocialFirstDiscoveryService {
           AND lower(coalesce(${catExpr}, '')) IN (${catSql})
           ${brandFilter}
           AND len(list_filter(coalesce(socials, []), lambda x: lower(x) LIKE ${sqlLit(domainPattern)})) > 0
-        ORDER BY confidence DESC NULLS LAST, id ASC
+        ORDER BY CASE WHEN websites IS NULL OR len(websites) = 0 THEN 0 ELSE 1 END ASC, confidence DESC NULLS LAST, id ASC
         LIMIT ${fetchLimit}
         OFFSET ${offset}
       `;
@@ -442,7 +463,7 @@ export class SocialFirstDiscoveryService {
       for (const r of rows) {
         if (input.signal?.aborted) break;
         if (results.length >= input.limit) break;
-        const name = String(r.business_name ?? '').trim();
+        const name = sanitizeBusinessName(String(r.business_name ?? ''));
         if (!name) continue;
         const websites = extractStringArray(r.websites);
         if (isLikelyNationalChain(name, websites)) {
@@ -493,7 +514,7 @@ export class SocialFirstDiscoveryService {
             ${brandFilter}
             AND len(coalesce(websites, [])) > 0
           ORDER BY confidence DESC NULLS LAST, id ASC
-          LIMIT 25
+          LIMIT 6
           OFFSET ${offset}
         `;
         const webReader = await conn.runAndReadAll(webSql);
@@ -501,8 +522,8 @@ export class SocialFirstDiscoveryService {
 
         for (const r of webRows) {
           if (input.signal?.aborted) break;
-          if (results.length >= input.limit) break;
-          const name = String(r.business_name ?? '').trim();
+          if (results.length >= Math.min(input.limit, 2)) break;
+          const name = sanitizeBusinessName(String(r.business_name ?? ''));
           const websites = extractStringArray(r.websites);
           if (!name || websites.length === 0 || isLikelyNationalChain(name, websites)) continue;
           scanned += 1;

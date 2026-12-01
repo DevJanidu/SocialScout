@@ -196,6 +196,7 @@ const bridge: AgentOSBridge = {
     list: (stage) => ipcRenderer.invoke(IPC_CHANNELS.REL_LIST, stage),
     updateStage: (businessId, stage, reason) => ipcRenderer.invoke(IPC_CHANNELS.REL_UPDATE_STAGE, businessId, stage, reason),
     recordSignal: (businessId, signalType) => ipcRenderer.invoke(IPC_CHANNELS.REL_RECORD_SIGNAL, businessId, signalType),
+    backfillQueue: (limit) => ipcRenderer.invoke(IPC_CHANNELS.REL_BACKFILL_QUEUE, limit),
   },
   logs: {
     list: (filters) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_LIST, filters),

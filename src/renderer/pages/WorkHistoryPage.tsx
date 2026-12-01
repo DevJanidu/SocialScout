@@ -483,7 +483,7 @@ export function WorkHistoryPage() {
 
       {historyView === 'reports' ? (
         <Suspense fallback={<div className="p-8 text-center text-[13px] text-[var(--text-muted)]">Loading reports...</div>}>
-          <AnalyticsPage />
+          <AnalyticsPage embedded />
         </Suspense>
       ) : (
         <>

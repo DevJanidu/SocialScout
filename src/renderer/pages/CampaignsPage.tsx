@@ -331,7 +331,7 @@ function CampaignAnalyticsDrawer({ campaignId }: { campaignId: string }) {
 
 type WizardTab = 'identity' | 'markets' | 'qualification' | 'providers';
 
-export function CampaignsPage() {
+export function CampaignsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const qc = useQueryClient();
   const { pushToast } = useUIStore();
 
@@ -410,18 +410,33 @@ export function CampaignsPage() {
 
   const rows = q.data ?? [];
 
-  return (
-    <PageContainer size="wide">
-      <PageHeader
-        title="Campaigns"
-        subtitle="Configure independent Instagram & TikTok acquisition campaigns, daily qualified targets (default 30 + 30), and Exa Lite / Tavily Basic discovery preferences."
-        actions={
-          <Button variant="default" size="md" onClick={openCreate}>
+  const content = (
+    <div className="space-y-4">
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">Discovery Campaigns & Daily Targets</h2>
+            <p className="text-[13px] text-[var(--text-muted)]">
+              Configure independent Instagram & TikTok daily qualified targets (default 30 + 30), markets, and industries.
+            </p>
+          </div>
+          <Button variant="default" size="sm" onClick={openCreate}>
             <Plus className="h-4 w-4" />
             New campaign
           </Button>
-        }
-      />
+        </div>
+      ) : (
+        <PageHeader
+          title="Campaigns"
+          subtitle="Configure independent Instagram & TikTok acquisition campaigns, daily qualified targets (default 30 + 30), and Exa Lite / Tavily Basic discovery preferences."
+          actions={
+            <Button variant="default" size="md" onClick={openCreate}>
+              <Plus className="h-4 w-4" />
+              New campaign
+            </Button>
+          }
+        />
+      )}
 
       <div className="mb-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3 text-[12.5px] text-[var(--text-secondary)]">
         <strong className="text-[var(--text-primary)]">Cross-campaign deduplication active:</strong>{' '}
@@ -924,6 +939,8 @@ export function CampaignsPage() {
           </div>
         </form>
       </Modal>
-    </PageContainer>
+    </div>
   );
+
+  return embedded ? content : <PageContainer size="wide">{content}</PageContainer>;
 }

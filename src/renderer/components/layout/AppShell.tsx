@@ -482,37 +482,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          {/* Simple / Advanced Mode Toggle */}
-          <div className="px-3 pb-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const next = !advancedMode;
-                setAdvancedMode(next);
-                try {
-                  await getApi().settings.update({ advancedMode: next });
-                  void qc.invalidateQueries({ queryKey: ['settings'] });
-                } catch {
-                  // ignore
-                }
-              }}
-              className="flex w-full items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-            >
-              <span>{advancedMode ? 'Advanced Mode' : 'Simple Mode'}</span>
-              <span
-                className={cn(
-                  'rounded-full px-2 py-0.5 text-[11px]',
-                  advancedMode
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                )}
-              >
-                {advancedMode ? 'On' : 'Switch'}
-              </span>
-            </button>
-          </div>
-
-          {/* Bottom Workspace / Account Menu (inspired by MausBot Screenshot 11) */}
+          {/* Bottom Workspace / Account Menu */}
           <div className="relative border-t border-[var(--border-subtle)] p-2.5" ref={accountMenuRef}>
             {accountMenuOpen && (
               <div className="animate-expand absolute bottom-16 left-2.5 right-2.5 z-40 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl">
@@ -587,10 +557,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
                     SocialScout
                   </div>
-                  <div className="truncate text-[12px] text-[var(--text-muted)]">
-                    {dashboardQ.data?.connectedAiEngines
-                      ? `${dashboardQ.data.connectedAiEngines} AI ready`
-                      : 'Local workspace'}
+                  <div className="flex items-center gap-1.5 truncate text-[12px] text-[var(--text-muted)]">
+                    <StatusDot tone={dashboardQ.data?.connectedAiEngines ? 'success' : 'warning'} />
+                    <span className="truncate">
+                      {dashboardQ.data?.connectedAiEngines
+                        ? `${dashboardQ.data.connectedAiEngines} AI ready`
+                        : 'AI unavailable'}
+                    </span>
                   </div>
                 </div>
               </button>

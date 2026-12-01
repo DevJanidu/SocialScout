@@ -159,6 +159,12 @@ export function SettingsPage() {
     enabled: activeSection === 'automation',
   });
 
+  const zernioStatusQ = useQuery({
+    queryKey: ['zernio-status'],
+    queryFn: () => getApi().zernio.getStatus(),
+    enabled: activeSection === 'social',
+  });
+
   const updateSettingsMut = useMutation({
     mutationFn: (patch: Parameters<ReturnType<typeof getApi>['settings']['update']>[0]) =>
       getApi().settings.update(patch),
@@ -240,9 +246,9 @@ export function SettingsPage() {
         subtitle="Manage your AI engines, social accounts, search providers, business profile, and automation preferences in one place."
       />
 
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-        {/* Left Settings Sub-Navigation */}
-        <Card className="md:col-span-3 p-2 space-y-1">
+      <div className="flex flex-col md:flex-row gap-5 items-start">
+        {/* Left Settings Sub-Navigation — fixed min-width prevents truncation at 1020px */}
+        <Card className="w-full md:w-56 shrink-0 p-2 space-y-1">
           {SECTIONS.map((s) => {
             const Icon = s.icon;
             const active = activeSection === s.id;
@@ -268,7 +274,7 @@ export function SettingsPage() {
         </Card>
 
         {/* Right Settings Content Pane */}
-        <div className="md:col-span-9 min-w-0 space-y-5">
+        <div className="flex-1 min-w-0 w-full space-y-5">
           {activeSection === 'general' && (
             <Card className="p-5 space-y-5">
               <div>
@@ -361,7 +367,7 @@ export function SettingsPage() {
                       Official Zernio API connection for Instagram (@janidudevstudio) and TikTok (@janidu_dev) messaging & comments.
                     </p>
                   </div>
-                  <ZernioPanel />
+                  {!zernioStatusQ.data?.connected && <ZernioPanel />}
                   <SocialAccountsPanel />
                 </Card>
 
@@ -509,9 +515,10 @@ export function SettingsPage() {
                           onCheckedChange={(v) => updatePrefMut.mutate({ platform: p.platform, patch: { autoReplyDms: v } })}
                         />
                       </div>
-                      <div className="space-y-1">
+                      <div className="space-y-1 min-w-0">
                         <div className="text-[12.5px] text-[var(--text-secondary)]">When AI engine is offline</div>
                         <Select
+                          className="w-full"
                           value={p.aiFallbackPolicy}
                           onChange={(e) =>
                             updatePrefMut.mutate({
@@ -520,8 +527,8 @@ export function SettingsPage() {
                             })
                           }
                         >
-                          <option value="hold_until_ready">Hold sales replies for review until AI is ready (Recommended)</option>
-                          <option value="basic_faq">Send approved basic FAQ template replies</option>
+                          <option value="hold_until_ready">Hold sales replies until AI is ready</option>
+                          <option value="basic_faq">Send approved basic FAQ reply</option>
                         </Select>
                       </div>
                     </div>
@@ -530,7 +537,7 @@ export function SettingsPage() {
               </Card>
 
               <Suspense fallback={<PanelLoader />}>
-                <CampaignsPage />
+                <CampaignsPage embedded />
               </Suspense>
             </div>
           )}

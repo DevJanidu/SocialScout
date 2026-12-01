@@ -1240,6 +1240,52 @@ export async function createDatabase(
         );
       }
 
+      if (!applied.has('0010_commercial_beta_hygiene')) {
+        // 1. Mark generic platform pages ('TikTok', 'Instagram', 'Login', 'Home') as rejected without deleting records
+        await client.query(
+          `UPDATE businesses SET verification_status = 'rejected', updated_at = $1
+           WHERE lower(trim(name)) IN ('tiktok','instagram','login','log in','sign up','home','search','explore','discover')`,
+          [now]
+        );
+        await client.query(
+          `UPDATE leads l SET stage = 'archived', crm_stage = 'not_interested',
+             rejection_reason = 'Invalid generic platform page name (reconciled by hygiene pass)', updated_at = $1
+           FROM businesses b
+           WHERE l.business_id = b.id
+             AND lower(trim(b.name)) IN ('tiktok','instagram','login','log in','sign up','home','search','explore','discover')`,
+          [now]
+        );
+        // 2. Clean overly long SEO pipe-delimited business names while preserving the primary business name
+        await client.query(
+          `UPDATE businesses SET name = trim(split_part(name, '|', 1)), updated_at = $1
+           WHERE length(name) > 55 AND name LIKE '%|%' AND length(trim(split_part(name, '|', 1))) >= 3`,
+          [now]
+        );
+        // 3. Do not auto-qualify inaccessible_or_unverified websites without evidence (preserve historical record)
+        await client.query(
+          `UPDATE leads SET stage = 'archived', crm_stage = 'not_interested',
+             rejection_reason = COALESCE(rejection_reason, 'Website temporarily inaccessible or unverified — requires re-check before qualifying.'),
+             updated_at = $1
+           WHERE website_status = 'inaccessible_or_unverified' AND stage <> 'archived'`,
+          [now]
+        );
+        await client.query(
+          `UPDATE business_relationships br SET stage = 'not_interested', updated_at = $1
+           FROM leads l
+           WHERE br.business_id = l.business_id
+             AND l.stage = 'archived'
+             AND br.stage = 'qualified'
+             AND br.confirmed_likes_count = 0
+             AND br.confirmed_comments_count = 0
+             AND br.outreach_attempts_count = 0`,
+          [now]
+        );
+        await client.query(
+          'INSERT INTO _schema_migrations (id, applied_at) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          ['0010_commercial_beta_hygiene', now]
+        );
+      }
+
       await client.query('COMMIT');
       lastConnectedAt = now;
     } catch (err) {

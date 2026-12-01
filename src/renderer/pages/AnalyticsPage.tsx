@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { BarChart3, CheckCircle2, FileText, Globe, MessageSquare, Sparkles } from 'lucide-react';
 import { getApi } from '@renderer/lib/api';
@@ -14,8 +15,9 @@ import {
   PageHeader,
 } from '@renderer/components/ui/primitives';
 
-export function AnalyticsPage() {
+export function AnalyticsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { setRoute } = useUIStore();
+  const [showEmptyRuns, setShowEmptyRuns] = useState(false);
   const reportsQ = useQuery({
     queryKey: ['daily-reports-full'],
     queryFn: () => getApi().workSession.listReports(20),
@@ -28,10 +30,38 @@ export function AnalyticsPage() {
     queryKey: ['businesses'],
     queryFn: () => getApi().businesses.list(),
   });
+  const relsQ = useQuery({
+    queryKey: ['business-relationships-funnel'],
+    queryFn: () => getApi().relationships.list('all'),
+  });
+  const inboxQ = useQuery({
+    queryKey: ['inbox-overview-funnel'],
+    queryFn: () => getApi().inbox.getOverview(),
+  });
 
-  const reports = reportsQ.data ?? [];
+  const allReports = reportsQ.data ?? [];
+  const reports = showEmptyRuns
+    ? allReports
+    : allReports.filter((r) => {
+        const ig = r.instagramMetrics;
+        const tt = r.tiktokMetrics;
+        return (ig?.businessesQualified ?? 0) + (tt?.businessesQualified ?? 0) + (ig?.profilesDiscovered ?? 0) + (tt?.profilesDiscovered ?? 0) > 0;
+      });
+  const emptyRunsCount = allReports.length - reports.length;
   const leads = socialLeadsQ.data ?? [];
   const businesses = bizQ.data ?? [];
+  const rels = relsQ.data ?? [];
+  const inbox = inboxQ.data;
+
+  const funnelCounts = {
+    qualified: leads.filter((l) => !l.rejectionReason).length,
+    engaged: rels.filter((r) => ['engaged', 'responded', 'outreach_ready', 'contacted', 'interested', 'demo_requested', 'proposal_sent', 'client_acquired'].includes(r.stage)).length,
+    replied: rels.filter((r) => ['responded', 'interested', 'demo_requested', 'proposal_sent', 'client_acquired'].includes(r.stage)).length + (inbox?.potentialClientEnquiries ?? 0),
+    demoRequested: Math.max(rels.filter((r) => r.stage === 'demo_requested').length, inbox?.demoRequests ?? 0),
+    proposalSent: rels.filter((r) => r.stage === 'proposal_sent').length,
+    clientAcquired: rels.filter((r) => r.stage === 'client_acquired').length,
+  };
+  const estimatedHoursSaved = ((businesses.length * 4) / 60).toFixed(1);
 
   const igQualified = leads.filter(
     (l) => (l.primaryPlatform === 'instagram' || l.primaryPlatform === 'both') && !l.rejectionReason
@@ -53,17 +83,50 @@ export function AnalyticsPage() {
     byIndustry.set(b.industry, (byIndustry.get(b.industry) ?? 0) + 1);
   }
 
-  return (
-    <PageContainer size="wide">
-      <PageHeader
-        title="Reports"
-        subtitle="Plain-English daily summaries of Instagram and TikTok clients discovered, website opportunities found, and recommended next steps."
-        actions={
-          <Button variant="secondary" size="md" onClick={() => setRoute('leads')}>
+  const content = (
+    <div className="space-y-5">
+      {!embedded && (
+        <PageHeader
+          title="Reports"
+          subtitle="Plain-English daily summaries of Instagram and TikTok clients discovered, website opportunities found, and conversion outcomes."
+          actions={
+            <Button variant="secondary" size="md" onClick={() => setRoute('leads')}>
+              Review Potential Clients
+            </Button>
+          }
+        />
+      )}
+
+      {/* Client Acquisition Conversion Funnel (Confirmed Events Only) */}
+      <Card className="p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">Client Acquisition Funnel</h3>
+            <p className="text-[12.5px] text-[var(--text-muted)]">
+              Real confirmed pipeline progress across Instagram & TikTok. Estimated research time saved:{' '}
+              <strong className="text-[var(--text-primary)]">~{estimatedHoursSaved} hrs</strong> (est. 4 min per verified business).
+            </p>
+          </div>
+          <Button variant="secondary" size="sm" onClick={() => setRoute('leads')}>
             Review Potential Clients
           </Button>
-        }
-      />
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {[
+            ['Qualified', funnelCounts.qualified],
+            ['Engaged', funnelCounts.engaged],
+            ['Replied', funnelCounts.replied],
+            ['Demo Requested', funnelCounts.demoRequested],
+            ['Proposal Sent', funnelCounts.proposalSent],
+            ['Client Acquired', funnelCounts.clientAcquired],
+          ].map(([label, val]) => (
+            <div key={String(label)} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 px-3 py-2.5">
+              <div className="text-[11.5px] text-[var(--text-muted)]">{label}</div>
+              <div className="mt-1 text-[20px] font-semibold tabular-nums text-[var(--text-primary)]">{val}</div>
+            </div>
+          ))}
+        </div>
+      </Card>
 
       {/* Top Plain-English KPIs */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -102,6 +165,13 @@ export function AnalyticsPage() {
         <CardHeader
           title="Daily Work Reports"
           description="What SocialScout accomplished in each workday, including targets achieved or missed and recommended next steps."
+          actions={
+            emptyRunsCount > 0 ? (
+              <Button variant="ghost" size="sm" onClick={() => setShowEmptyRuns((v) => !v)}>
+                {showEmptyRuns ? 'Hide empty runs' : `Show ${emptyRunsCount} empty run${emptyRunsCount === 1 ? '' : 's'}`}
+              </Button>
+            ) : undefined
+          }
         />
         <div className="p-5">
           {reports.length === 0 ? (
@@ -262,6 +332,8 @@ export function AnalyticsPage() {
           </Card>
         </div>
       )}
-    </PageContainer>
+    </div>
   );
+
+  return embedded ? content : <PageContainer size="wide">{content}</PageContainer>;
 }
