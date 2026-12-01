@@ -1,4 +1,5 @@
 import type { AICapability, AIConnectionState, AIProviderType } from '../../../shared/constants/domain';
+import { stripThinkingTags } from '../../social/reply-validator';
 import {
   AIProviderError,
   estimateTokenCount,
@@ -310,7 +311,9 @@ export abstract class BaseOpenAICompatibleProvider implements AIProvider {
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
 
-    const text = data.choices?.[0]?.message?.content ?? '';
+    const rawContent = data.choices?.[0]?.message?.content ?? '';
+    // Never leak <think>...</think> or reasoning_content blocks into final text
+    const text = stripThinkingTags(rawContent);
     const hasExactUsage =
       typeof data.usage?.prompt_tokens === 'number' ||
       typeof data.usage?.completion_tokens === 'number' ||

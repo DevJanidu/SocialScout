@@ -204,6 +204,13 @@ export const IPC_CHANNELS = {
   REL_UPDATE_STAGE: 'relationships:updateStage',
   REL_RECORD_SIGNAL: 'relationships:recordSignal',
   REL_BACKFILL_QUEUE: 'relationships:backfillQueue',
+
+  // Data Management & Safe Reset
+  DATA_GET_OVERVIEW: 'data:getOverview',
+  DATA_CLEAR_CACHES: 'data:clearCaches',
+  DATA_DELETE_SELECTIVE: 'data:deleteSelective',
+  DATA_CLEAR_WORKSPACE: 'data:clearWorkspace',
+  DATA_FACTORY_RESET: 'data:factoryReset',
 } as const;
 
 type WorkSessionSnapshotDTO = import('../core/workflow/work-session-service').WorkSessionSnapshot;
@@ -471,6 +478,16 @@ export interface AgentOSBridge {
     updateStage: (businessId: string, stage: RelationshipPipelineStageType, reason?: string) => Promise<BusinessRelationshipDTOType | null>;
     recordSignal: (businessId: string, signalType: 'reply' | 'dm' | 'interest') => Promise<BusinessRelationshipDTOType | null>;
     backfillQueue: (limit?: number) => Promise<{ businessesProcessed: number; likesPrepared: number; commentsPrepared: number; profileReviewsPrepared: number }>;
+  };
+  dataManagement: {
+    getOverview: () => Promise<import('../core/database/data-management-service').WorkspaceStorageOverviewDTO>;
+    clearCaches: () => Promise<{ deletedRows: number; deletedFiles: number }>;
+    deleteSelective: (
+      categories: import('../core/database/data-management-service').SelectiveDataCategory[],
+      options?: { inboxMode?: 'start_fresh' | 'reimport' }
+    ) => Promise<{ cleared: import('../core/database/data-management-service').SelectiveDataCategory[]; inboxSyncBoundary: string | null }>;
+    clearWorkspace: (options: { inboxMode: 'start_fresh' | 'reimport' }) => Promise<{ ok: true; inboxSyncBoundary: string | null }>;
+    factoryReset: (confirmationPhrase: string) => Promise<{ ok: true }>;
   };
   logs: {
     list: (filters?: { level?: string; category?: string; limit?: number }) => Promise<ActivityLogDTO[]>;

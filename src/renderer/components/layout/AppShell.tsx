@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BarChart3,
@@ -39,6 +39,10 @@ import { cn } from '@renderer/lib/utils';
 import { useUIStore, type NavigationSnapshot } from '@renderer/stores/ui-store';
 import { AppBrandLogo } from '@renderer/components/ui/brand-icons';
 import { StatusDot, type BadgeTone } from '@renderer/components/ui/primitives';
+
+const SettingsModal = lazy(() =>
+  import('@renderer/components/settings/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Home,
@@ -98,6 +102,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setTheme,
     advancedMode,
     setAdvancedMode,
+    settingsOpen,
     openSettings,
     history,
     historyIndex,
@@ -453,12 +458,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div className="space-y-0.5">
                     {matchingItems.map((item) => {
                       const Icon = ICON_MAP[item.icon] ?? Home;
-                      const active = activeRoute === item.id;
+                      const isSettingsItem = item.id === 'settings';
+                      const active = isSettingsItem
+                        ? settingsOpen
+                        : !settingsOpen && activeRoute === item.id;
                       return (
                         <button
                           key={item.id}
                           type="button"
-                          onClick={() => setRoute(item.id as NavRouteId)}
+                          onClick={() => {
+                            if (isSettingsItem) openSettings('general');
+                            else setRoute(item.id as NavRouteId);
+                          }}
                           className={cn(
                             'flex h-10 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[14.5px] font-medium transition-colors duration-150 cursor-pointer',
                             active
@@ -584,6 +595,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
       </div>
+
+      {/* Centered Premium Settings Modal (lazy-loaded only when opened) */}
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal />
+        </Suspense>
+      )}
 
       {/* Clean Toast Notifications */}
       {toasts.length > 0 && (

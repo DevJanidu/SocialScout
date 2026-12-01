@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createDatabase, type DatabaseContext } from './database/client';
 import { pruneExpiredTemporaryCaches } from './database/retention';
+import { DataManagementService } from './database/data-management-service';
 import { migrateLegacySqliteToPostgres } from './database/migrate-sqlite-data';
 import { WorkSessionService } from './workflow/work-session-service';
 import { WorkHistoryService } from './workflow/work-history-service';
@@ -110,6 +111,7 @@ export interface AppRuntime {
   unifiedInbox: UnifiedInboxService;
   browserConnections: BrowserConnectionService;
   relationships: RelationshipEngagementService;
+  dataManagement: DataManagementService;
   socialDiscovery: SocialFirstDiscoveryService;
   searchProviders: DiscoverySearchProviderRouter;
   websiteQuality: WebsiteQualityEngine;
@@ -575,6 +577,27 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
   await scheduler.initialize();
   await socialAccounts.initialize();
 
+  const unifiedInbox = new UnifiedInboxService(dbCtx, zernio, aiRouter, logger);
+  const browserConnections = new BrowserConnectionService(dbCtx, options.dataDir, logger);
+  const dataManagement = new DataManagementService(dbCtx, options.dataDir, backupDir, logger, {
+    stopActiveWork: async () => {
+      await workSession.endDay().catch(() => undefined);
+      await orchestrator.stop().catch(() => undefined);
+    },
+    closeBrowsers: async () => {
+      await browserManager.shutdown().catch(() => undefined);
+      await browserConnections.shutdown().catch(() => undefined);
+    },
+    pauseInboxPoller: () => {
+      void unifiedInbox.shutdown();
+    },
+    reinitializeDefaults: async () => {
+      await searchProviders.initialize();
+      await socialAccounts.initialize();
+      await unifiedInbox.initialize();
+    },
+  });
+
   const runtime: AppRuntime = {
     dataDir: options.dataDir,
     backupDir,
@@ -610,9 +633,10 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
     supervisor,
     workSession,
     workHistory: new WorkHistoryService(dbCtx, options.dataDir),
-    unifiedInbox: new UnifiedInboxService(dbCtx, zernio, aiRouter, logger),
-    browserConnections: new BrowserConnectionService(dbCtx, options.dataDir, logger),
+    unifiedInbox,
+    browserConnections,
     relationships,
+    dataManagement,
     socialDiscovery,
     searchProviders,
     websiteQuality,

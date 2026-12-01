@@ -202,7 +202,7 @@ export class OllamaProvider implements AIProvider {
     };
 
     return {
-      text: data.message?.content ?? '',
+      text: (data.message?.content ?? '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '').replace(/<(think|thinking|reasoning)>[\s\S]*$/gi, '').trim(),
       modelId: data.model ?? modelId,
       usage: { promptTokens, completionTokens, totalTokens },
       latencyMs,

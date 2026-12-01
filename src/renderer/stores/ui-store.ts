@@ -187,8 +187,8 @@ export const useUIStore = create<UIState>((set, get) => {
     openSettings: (tab) =>
       set((s) =>
         commitNavigation(s, {
-          activeRoute: 'settings',
-          settingsOpen: false,
+          activeRoute: s.activeRoute === 'settings' ? 'overview' : s.activeRoute,
+          settingsOpen: true,
           settingsTab: tab ?? (s.settingsTab === 'overview' ? 'general' : s.settingsTab),
         })
       ),
@@ -196,7 +196,7 @@ export const useUIStore = create<UIState>((set, get) => {
       set((s) => {
         if (!s.settingsOpen) return s;
         return commitNavigation(s, {
-          activeRoute: s.activeRoute,
+          activeRoute: s.activeRoute === 'settings' ? 'overview' : s.activeRoute,
           settingsOpen: false,
           settingsTab: s.settingsTab,
         });
@@ -204,8 +204,8 @@ export const useUIStore = create<UIState>((set, get) => {
     setSettingsTab: (settingsTab) =>
       set((s) =>
         commitNavigation(s, {
-          activeRoute: 'settings',
-          settingsOpen: false,
+          activeRoute: s.activeRoute === 'settings' ? 'overview' : s.activeRoute,
+          settingsOpen: true,
           settingsTab,
         })
       ),

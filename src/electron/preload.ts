@@ -198,6 +198,13 @@ const bridge: AgentOSBridge = {
     recordSignal: (businessId, signalType) => ipcRenderer.invoke(IPC_CHANNELS.REL_RECORD_SIGNAL, businessId, signalType),
     backfillQueue: (limit) => ipcRenderer.invoke(IPC_CHANNELS.REL_BACKFILL_QUEUE, limit),
   },
+  dataManagement: {
+    getOverview: () => ipcRenderer.invoke(IPC_CHANNELS.DATA_GET_OVERVIEW),
+    clearCaches: () => ipcRenderer.invoke(IPC_CHANNELS.DATA_CLEAR_CACHES),
+    deleteSelective: (categories, options) => ipcRenderer.invoke(IPC_CHANNELS.DATA_DELETE_SELECTIVE, categories, options),
+    clearWorkspace: (options) => ipcRenderer.invoke(IPC_CHANNELS.DATA_CLEAR_WORKSPACE, options),
+    factoryReset: (confirmationPhrase) => ipcRenderer.invoke(IPC_CHANNELS.DATA_FACTORY_RESET, confirmationPhrase),
+  },
   logs: {
     list: (filters) => ipcRenderer.invoke(IPC_CHANNELS.LOGS_LIST, filters),
   },

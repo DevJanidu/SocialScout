@@ -609,6 +609,36 @@ export function registerIpcHandlers(
     )
   );
 
+  // Data Management & Safe Workspace / Factory Reset
+  handleSafe(IPC_CHANNELS.DATA_GET_OVERVIEW, () => runtime.dataManagement.getStorageOverview());
+  handleSafe(IPC_CHANNELS.DATA_CLEAR_CACHES, () => runtime.dataManagement.clearTemporaryCaches());
+  handleSafe(IPC_CHANNELS.DATA_DELETE_SELECTIVE, (categories: unknown, options?: unknown) => {
+    const cats = z
+      .array(
+        z.enum([
+          'businesses_and_leads',
+          'engagement',
+          'inbox',
+          'work_history',
+          'ai_memory',
+          'screenshots_and_caches',
+          'logs',
+        ])
+      )
+      .parse(categories);
+    const opts = options
+      ? z.object({ inboxMode: z.enum(['start_fresh', 'reimport']).optional() }).parse(options)
+      : undefined;
+    return runtime.dataManagement.deleteSelective(cats, opts);
+  });
+  handleSafe(IPC_CHANNELS.DATA_CLEAR_WORKSPACE, (options: unknown) => {
+    const opts = z.object({ inboxMode: z.enum(['start_fresh', 'reimport']) }).parse(options);
+    return runtime.dataManagement.clearWorkspaceData(opts);
+  });
+  handleSafe(IPC_CHANNELS.DATA_FACTORY_RESET, (phrase: unknown) =>
+    runtime.dataManagement.fullFactoryReset(z.string().min(1).parse(phrase))
+  );
+
   // Logs
   handleSafe(IPC_CHANNELS.LOGS_LIST, (filters?: unknown) => {
     const parsed = z
