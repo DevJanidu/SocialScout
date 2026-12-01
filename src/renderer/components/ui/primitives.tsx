@@ -353,11 +353,11 @@ export function Modal({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
+        <DialogPrimitive.Overlay className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 sm:p-6 backdrop-blur-[3px]">
           <DialogPrimitive.Content
             className={cn(
-              'animate-modal-content relative z-50 w-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl focus:outline-none max-h-[86vh] flex flex-col',
-              wide ? 'max-w-2xl' : 'max-w-lg'
+              'animate-modal-content relative z-50 w-[94vw] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl focus:outline-none max-h-[88vh] flex flex-col',
+              wide ? 'max-w-4xl' : 'max-w-3xl'
             )}
           >
             <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-6 py-4.5">

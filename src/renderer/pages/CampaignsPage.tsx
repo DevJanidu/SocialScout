@@ -569,6 +569,7 @@ export function CampaignsPage({ embedded = false }: { embedded?: boolean } = {})
         }}
         title={editingId ? 'Edit Campaign' : 'New Social Acquisition Campaign'}
         description="Configure independent Instagram and TikTok discovery agents, qualification criteria, and Exa Lite / Tavily Basic preferences."
+        wide
       >
         <form
           className="space-y-4"

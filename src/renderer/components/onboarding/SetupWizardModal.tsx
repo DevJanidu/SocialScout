@@ -216,6 +216,7 @@ export function SetupWizardModal({
       onOpenChange={onOpenChange}
       title="Welcome to SocialScout — Quick Setup"
       description="Set up your digital client-acquisition employee once. After this, you only need to press Start Day."
+      wide
     >
       <div className="space-y-4">
         {/* Progress Step Pills */}
