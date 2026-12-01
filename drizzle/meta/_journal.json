@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796108111825,
+      "tag": "0000_ancient_lorna_dane",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796111411818,
+      "tag": "0001_curvy_sunset_bain",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796112142468,
+      "tag": "0002_normal_the_hood",
+      "breakpoints": true
+    }
+  ]
+}
