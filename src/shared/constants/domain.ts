@@ -315,31 +315,31 @@ export const SIDEBAR_NAVIGATION = [
     advancedOnly: false,
     items: [
       { id: 'overview', label: 'Home', icon: 'Home' },
-      { id: 'inbox', label: 'Inbox', icon: 'Inbox' },
       { id: 'leads', label: 'Potential Clients', icon: 'Users' },
       { id: 'engagement', label: 'Engagement', icon: 'MessageSquare' },
-      { id: 'campaigns', label: 'Campaigns', icon: 'Megaphone' },
+      { id: 'inbox', label: 'Inbox', icon: 'Inbox' },
       { id: 'work-history', label: 'Work History', icon: 'FolderClock' },
-      { id: 'analytics', label: 'Reports', icon: 'BarChart3' },
       { id: 'settings', label: 'Settings', icon: 'Settings' },
-    ],
-  },
-  {
-    section: 'ADVANCED',
-    advancedOnly: true,
-    items: [
-      { id: 'agents', label: 'Agents & Automations', icon: 'Zap' },
-      { id: 'discover', label: 'Discovery Diagnostics', icon: 'Search' },
-      { id: 'audits', label: 'Website Audit Diagnostics', icon: 'Globe' },
-      { id: 'activity', label: 'Activity Feed', icon: 'Bell' },
-      { id: 'task-queue', label: 'Task Queue', icon: 'ListTodo' },
-      { id: 'ai-engines', label: 'AI Connections', icon: 'Sparkles' },
-      { id: 'social-accounts', label: 'Social Accounts', icon: 'Share2' },
-      { id: 'integrations', label: 'Apps & Providers', icon: 'LayoutGrid' },
-      { id: 'usage', label: 'Usage & Limits', icon: 'Gauge' },
-      { id: 'logs', label: 'System Logs', icon: 'ScrollText' },
     ],
   },
 ] as const;
 
-export type NavRouteId = (typeof SIDEBAR_NAVIGATION)[number]['items'][number]['id'];
+export type NavRouteId =
+  | 'overview'
+  | 'inbox'
+  | 'leads'
+  | 'engagement'
+  | 'campaigns'
+  | 'work-history'
+  | 'analytics'
+  | 'settings'
+  | 'agents'
+  | 'discover'
+  | 'audits'
+  | 'activity'
+  | 'task-queue'
+  | 'ai-engines'
+  | 'social-accounts'
+  | 'integrations'
+  | 'usage'
+  | 'logs';

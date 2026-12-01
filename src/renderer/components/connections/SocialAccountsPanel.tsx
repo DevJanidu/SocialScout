@@ -210,7 +210,9 @@ export function SocialAccountsPanel() {
     onError: (err) => pushToast('error', String(err)),
   });
 
-  const accounts = accountsQ.data ?? [];
+  const accounts = (accountsQ.data ?? []).filter(
+    (a) => a.platform === 'instagram' || a.platform === 'tiktok'
+  );
   const zernioConnected = Boolean(zernioQ.data?.connected);
   const lastVerified = zernioQ.data?.lastSyncedAt ?? null;
 

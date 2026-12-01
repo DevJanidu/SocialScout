@@ -29,7 +29,7 @@ export interface EngagementQueueItemDTO {
   websiteStatus: string | null;
   leadId: string | null;
   platform: 'instagram' | 'tiktok';
-  actionType: 'like' | 'comment' | 'outreach';
+  actionType: 'like' | 'comment' | 'outreach' | 'profile_review';
   postId: string | null;
   postUrl: string | null;
   postCaption: string | null;
@@ -106,7 +106,7 @@ export class RelationshipEngagementService {
     businessId: string;
     platform: 'instagram' | 'tiktok';
     sessionId?: string | null;
-  }): Promise<{ likesPrepared: number; commentsPrepared: number; skippedReason?: string }> {
+  }): Promise<{ likesPrepared: number; commentsPrepared: number; profileReviewsPrepared: number; skippedReason?: string }> {
     const bizRes = await this.dbCtx.pool.query<{
       id: string;
       name: string;
@@ -119,7 +119,7 @@ export class RelationshipEngagementService {
       input.businessId,
     ]);
     const biz = bizRes.rows[0];
-    if (!biz) return { likesPrepared: 0, commentsPrepared: 0, skippedReason: 'Business not found.' };
+    if (!biz) return { likesPrepared: 0, commentsPrepared: 0, profileReviewsPrepared: 0, skippedReason: 'Business not found.' };
 
     const leadRes = await this.dbCtx.pool.query<{ id: string; do_not_contact: boolean; website_status: string | null }>(
       `SELECT id, do_not_contact, website_status FROM leads WHERE business_id=$1 LIMIT 1`,
@@ -127,7 +127,7 @@ export class RelationshipEngagementService {
     );
     const lead = leadRes.rows[0];
     if (lead?.do_not_contact) {
-      return { likesPrepared: 0, commentsPrepared: 0, skippedReason: 'Business opted out (Do Not Contact).' };
+      return { likesPrepared: 0, commentsPrepared: 0, profileReviewsPrepared: 0, skippedReason: 'Business opted out (Do Not Contact).' };
     }
 
     await this.ensureRelationship(input.businessId, lead?.id ?? null, 'qualified');
@@ -137,8 +137,11 @@ export class RelationshipEngagementService {
       [input.businessId]
     );
     if (relRes.rows[0]?.contact_opted_out) {
-      return { likesPrepared: 0, commentsPrepared: 0, skippedReason: 'Contact opted out.' };
+      return { likesPrepared: 0, commentsPrepared: 0, profileReviewsPrepared: 0, skippedReason: 'Contact opted out.' };
     }
+
+    const profileUrl = input.platform === 'instagram' ? biz.instagram_url : biz.tiktok_url;
+    const now = new Date().toISOString();
 
     // Look up accessible real posts stored for this business & platform
     const postsRes = await this.dbCtx.pool.query<{
@@ -156,10 +159,48 @@ export class RelationshipEngagementService {
     );
 
     if (postsRes.rows.length === 0) {
+      if (!profileUrl) {
+        return {
+          likesPrepared: 0,
+          commentsPrepared: 0,
+          profileReviewsPrepared: 0,
+          skippedReason: `No verified ${input.platform} profile URL or accessible posts for ${biz.name}.`,
+        };
+      }
+      // Posts are not publicly accessible via API — create a clearly labeled assisted profile-review task
+      // without fabricating post URLs or post-specific comments.
+      const reviewKey = `${input.businessId}:${input.platform}:profile_review`;
+      const ins = await this.dbCtx.pool.query(
+        `INSERT INTO engagement_queue_items (
+           id, session_id, business_id, lead_id, platform, action_type, post_id, post_url,
+           post_caption, profile_url, suggested_text, execution_mode, status, dedupe_key, reason, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,'profile_review',NULL,NULL,NULL,$6,NULL,'assisted','prepared',$7,$8,$9,$9)
+         ON CONFLICT (dedupe_key) DO NOTHING
+         RETURNING id`,
+        [
+          crypto.randomUUID(),
+          input.sessionId ?? null,
+          input.businessId,
+          lead?.id ?? null,
+          input.platform,
+          profileUrl,
+          reviewKey,
+          `Assisted profile review: recent ${input.platform} posts are not accessible via public API. Open verified profile to review recent content and engage authentically.`,
+          now,
+        ]
+      );
+      if (ins.rows.length > 0) {
+        await this.updateRelationshipStage(
+          input.businessId,
+          'engagement_ready',
+          `Assisted ${input.platform} profile-review task prepared (posts not publicly accessible via API).`
+        );
+      }
       return {
         likesPrepared: 0,
         commentsPrepared: 0,
-        skippedReason: `No accessible ${input.platform} post URLs available yet for ${biz.name}; skipped without fabricating content.`,
+        profileReviewsPrepared: ins.rows.length,
+        skippedReason: `No accessible ${input.platform} post URLs available yet for ${biz.name}; prepared assisted profile-review task without fabricating post content.`,
       };
     }
 
@@ -171,8 +212,6 @@ export class RelationshipEngagementService {
     let existingLikes = existingMap.get('like') ?? 0;
     let existingComments = existingMap.get('comment') ?? 0;
 
-    const profileUrl = input.platform === 'instagram' ? biz.instagram_url : biz.tiktok_url;
-    const now = new Date().toISOString();
     let likesPrepared = 0;
     let commentsPrepared = 0;
 
@@ -244,7 +283,7 @@ export class RelationshipEngagementService {
       );
     }
 
-    return { likesPrepared, commentsPrepared };
+    return { likesPrepared, commentsPrepared, profileReviewsPrepared: 0 };
   }
 
   private async generateContextualComment(businessName: string, industry: string, caption: string): Promise<string> {
@@ -501,7 +540,7 @@ export class RelationshipEngagementService {
     return this.evaluateRelationship(businessId);
   }
 
-  async listQueue(filter?: { platform?: 'instagram' | 'tiktok'; actionType?: 'like' | 'comment' | 'outreach'; status?: string }): Promise<EngagementQueueItemDTO[]> {
+  async listQueue(filter?: { platform?: 'instagram' | 'tiktok'; actionType?: 'like' | 'comment' | 'outreach' | 'profile_review'; status?: string }): Promise<EngagementQueueItemDTO[]> {
     const res = await this.dbCtx.pool.query<Record<string, unknown>>(
       `SELECT q.*, b.name AS business_name, l.website_status,
               COALESCE(r.stage, 'qualified') AS rel_stage,

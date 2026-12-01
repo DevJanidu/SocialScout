@@ -74,7 +74,7 @@ export function LeadsPage() {
   const qc = useQueryClient();
   const { pushToast, setRoute } = useUIStore();
   const [viewTab, setViewTab] = useState<LeadViewTab>('all');
-  const [dateRange, setDateRange] = useState<'today' | 'yesterday' | '7d' | '30d' | 'all'>('today');
+  const [dateRange, setDateRange] = useState<'today' | 'yesterday' | '7d' | '30d' | 'all'>('all');
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<'opportunity' | 'quality_asc' | 'newest'>('opportunity');
   const [selectedBizId, setSelectedBizId] = useState<string | null>(null);

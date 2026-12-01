@@ -2,12 +2,17 @@ import { create } from 'zustand';
 import type { NavRouteId } from '@shared/constants/domain';
 
 export type SettingsTabId =
-  | 'overview'
+  | 'general'
   | 'ai'
   | 'social'
+  | 'search'
+  | 'business'
+  | 'automation'
+  | 'advanced'
+  // Legacy aliases mapped automatically in SettingsPage
+  | 'overview'
   | 'database'
   | 'apps'
-  | 'general'
   | 'appearance'
   | 'queue'
   | 'usage'
@@ -182,9 +187,9 @@ export const useUIStore = create<UIState>((set, get) => {
     openSettings: (tab) =>
       set((s) =>
         commitNavigation(s, {
-          activeRoute: s.activeRoute,
-          settingsOpen: true,
-          settingsTab: tab ?? s.settingsTab,
+          activeRoute: 'settings',
+          settingsOpen: false,
+          settingsTab: tab ?? (s.settingsTab === 'overview' ? 'general' : s.settingsTab),
         })
       ),
     closeSettings: () =>
@@ -199,8 +204,8 @@ export const useUIStore = create<UIState>((set, get) => {
     setSettingsTab: (settingsTab) =>
       set((s) =>
         commitNavigation(s, {
-          activeRoute: s.activeRoute,
-          settingsOpen: true,
+          activeRoute: 'settings',
+          settingsOpen: false,
           settingsTab,
         })
       ),

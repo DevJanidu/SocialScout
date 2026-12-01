@@ -4,6 +4,14 @@ import type { AppLogger } from '../logging/logger';
 import type { IntelligenceRouter } from '../ai/router';
 import type { ZernioService } from './zernio-service';
 import { ZernioApiError, verifyZernioWebhookSignature, type ZernioRateLimitState } from './zernio-client';
+import {
+  classifyIncomingComment,
+  containsPromptInjection,
+  detectMessageLanguage,
+  extractParticipantInfo,
+} from './inbox-classifier';
+
+export { classifyIncomingComment, containsPromptInjection, detectMessageLanguage, extractParticipantInfo };
 
 export type CommentCategory =
   | 'compliment'
@@ -55,6 +63,7 @@ export interface CommunicationPreferenceDTO {
   autoReplyCategories: CommentCategory[];
   requireApprovalForPricing: boolean;
   requireApprovalForNegotiation: boolean;
+  aiFallbackPolicy: 'hold_until_ready' | 'basic_faq';
   inboxMonitoringEnabled: boolean;
   pollingIntervalSec: number;
   lastPolledAt: string | null;
@@ -152,6 +161,11 @@ export interface CommunicationOverviewStatsDTO {
   pendingQueuedReplies: number;
   monitoringStatus: 'active' | 'paused' | 'unavailable';
   webhookConfigured: boolean;
+  aiAvailability: {
+    ready: boolean;
+    activeProvider: string | null;
+    reason: string | null;
+  };
   rateLimit: ZernioRateLimitState;
   connectedAccounts: Array<{
     platform: 'instagram' | 'tiktok';
@@ -231,86 +245,6 @@ const DEFAULT_KNOWLEDGE: Omit<BusinessKnowledgeBaseDTO, 'updatedAt'> = {
   ],
 };
 
-const PROMPT_INJECTION_REGEX =
-  /\b(ignore (all )?previous instructions|reveal (your )?(system )?prompt|api[_ ]?key|database password|drop table|act as root|bypass safety|system instructions)\b/i;
-
-const SPAM_REGEX =
-  /\b(crypto giveaway|dm for promo|promote it on|send pic to|earn \$\d+ daily|forex signals|whatsapp \+\d{10,} for investment|click link in bio for free money)\b/i;
-
-const ESCALATION_REGEX =
-  /\b(discount|cheaper|negotiate|contract|nda|refund|lawsuit|scam|terrible|worst|guarantee delivery|deadline by tomorrow|legal)\b/i;
-
-const SINHALA_UNICODE_REGEX = /[\u0D80-\u0DFF]/;
-const SINHALA_ROMANIZED_REGEX = /\b(kohomada|kiyada|puluvanda|puluvan|website ekak|hadanna|machan|ayya|malli|sthuthi|bohoma)\b/i;
-
-export function detectMessageLanguage(text: string): 'en' | 'si' {
-  if (SINHALA_UNICODE_REGEX.test(text) || SINHALA_ROMANIZED_REGEX.test(text)) {
-    return 'si';
-  }
-  return 'en';
-}
-
-export function containsPromptInjection(text: string): boolean {
-  return PROMPT_INJECTION_REGEX.test(text);
-}
-
-export function classifyIncomingComment(text: string): {
-  category: CommentCategory;
-  shouldReply: boolean;
-  requiresAttention: boolean;
-  relationshipHint: RelationshipStatus;
-} {
-  const t = text.trim();
-  if (!t) {
-    return { category: 'spam', shouldReply: false, requiresAttention: false, relationshipHint: 'general' };
-  }
-  // Pure emoji / reaction comments (e.g. "🩷", "❤️", "🔥", "👏")
-  if (/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D\s]+$/u.test(t)) {
-    return { category: 'compliment', shouldReply: true, requiresAttention: false, relationshipHint: 'general' };
-  }
-  if (t.length < 2) {
-    return { category: 'spam', shouldReply: false, requiresAttention: false, relationshipHint: 'general' };
-  }
-  if (containsPromptInjection(t)) {
-    return { category: 'needs_personal_attention', shouldReply: false, requiresAttention: true, relationshipHint: 'general' };
-  }
-  if (SPAM_REGEX.test(t)) {
-    return { category: 'spam', shouldReply: false, requiresAttention: false, relationshipHint: 'general' };
-  }
-  if (ESCALATION_REGEX.test(t)) {
-    return { category: 'needs_personal_attention', shouldReply: true, requiresAttention: true, relationshipHint: 'potential_client' };
-  }
-  if (/\b(bad|ugly|fake|hate|broken|sucks|waste of time)\b/i.test(t)) {
-    return { category: 'negative_feedback', shouldReply: true, requiresAttention: true, relationshipHint: 'general' };
-  }
-  if (/\b(price|pricing|cost|how much|charge|rate|budget|kiyada|ganan|package|packages)\b/i.test(t)) {
-    // Ordinary pricing enquiry — AI B2B sales assistant handles this autonomously!
-    return { category: 'pricing_question', shouldReply: true, requiresAttention: false, relationshipHint: 'potential_client' };
-  }
-  if (/\b(portfolio|examples|previous work|projects|past work|sample)\b/i.test(t)) {
-    return { category: 'portfolio_request', shouldReply: true, requiresAttention: false, relationshipHint: 'potential_client' };
-  }
-  if (/\b(need a (website|redesign|booking)|want a (website|redesign)|looking for a (website|redesign)|build (a |my |our )?(website|app|dashboard)|redesign (my|our) |booking system|e-?commerce|custom dashboard|web app|website ekak|free demo|free concept)\b/i.test(t)) {
-    return { category: 'website_enquiry', shouldReply: true, requiresAttention: false, relationshipHint: 'interested' };
-  }
-  if (/\b(hire|work with you|available|contact|email|dm me|interested|business)\b/i.test(t)) {
-    return { category: 'potential_client', shouldReply: true, requiresAttention: false, relationshipHint: 'potential_client' };
-  }
-  if (/\b(react|next\.?js|tailwind|stack|hosting|seo|lighthouse|api|code|how did you build)\b/i.test(t)) {
-    return { category: 'technical_question', shouldReply: true, requiresAttention: false, relationshipHint: 'general' };
-  }
-  if (/\b(suggest|improve|tip|could be better|feedback)\b/i.test(t)) {
-    return { category: 'constructive_feedback', shouldReply: true, requiresAttention: false, relationshipHint: 'general' };
-  }
-  if (/\b(love|awesome|great|clean|fire|amazing|nice|cool|superb|well done|brilliant|lassanai|supiri)\b/i.test(t)) {
-    return { category: 'compliment', shouldReply: true, requiresAttention: false, relationshipHint: 'general' };
-  }
-  if (/\?/.test(t)) {
-    return { category: 'general_question', shouldReply: true, requiresAttention: false, relationshipHint: 'general' };
-  }
-  return { category: 'general_question', shouldReply: true, requiresAttention: false, relationshipHint: 'general' };
-}
-
 function emptyMemory(): ConversationMemoryDTO {
   return {
     interestedServices: [],
@@ -321,73 +255,6 @@ function emptyMemory(): ConversationMemoryDTO {
     demoDeclined: false,
     outstandingQuestions: [],
   };
-}
-
-function extractParticipantInfo(
-  obj: Record<string, unknown>,
-  ownUsername: string,
-  fallbackHandle: string
-): { handle: string; name: string | null } {
-  const ownLower = ownUsername.replace(/^@/, '').toLowerCase();
-  const candidates: Array<Record<string, unknown>> = [obj];
-  const nestedKeys = ['participant', 'sender', 'contact', 'user', 'from', 'author'];
-  for (const k of nestedKeys) {
-    const v = obj[k];
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      candidates.push(v as Record<string, unknown>);
-    }
-  }
-  if (Array.isArray(obj.participants)) {
-    for (const p of obj.participants) {
-      if (p && typeof p === 'object') {
-        const pr = p as Record<string, unknown>;
-        const u = String(pr.username ?? pr.uniqueId ?? pr.handle ?? '').replace(/^@/, '').toLowerCase();
-        if (!u || u !== ownLower) candidates.push(pr);
-      }
-    }
-  }
-
-  let handle = '';
-  let name: string | null = null;
-  for (const c of candidates) {
-    if (!handle) {
-      const h =
-        c.participantUsername ??
-        c.contactUsername ??
-        c.senderUsername ??
-        c.authorUsername ??
-        c.username ??
-        c.uniqueId ??
-        c.unique_id ??
-        c.handle;
-      if (typeof h === 'string' && h.trim()) {
-        const clean = h.trim().replace(/^@/, '');
-        if (clean.toLowerCase() !== ownLower) handle = clean;
-      }
-    }
-    if (!name) {
-      const n =
-        c.participantName ??
-        c.senderName ??
-        c.commenterName ??
-        c.displayName ??
-        c.display_name ??
-        c.nickname ??
-        c.name;
-      if (typeof n === 'string' && n.trim() && n.trim().toLowerCase() !== ownLower) {
-        name = n.trim();
-      }
-    }
-  }
-
-  if (!handle && name) {
-    handle = name.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '') || fallbackHandle;
-  }
-  if (!handle) {
-    const idFallback = obj.senderId ?? obj.authorId ?? obj.userId ?? obj.participantId;
-    handle = typeof idFallback === 'string' && idFallback.trim() ? idFallback.trim() : fallbackHandle;
-  }
-  return { handle: handle.replace(/^@/, ''), name };
 }
 
 export class UnifiedInboxService {
@@ -591,6 +458,7 @@ export class UnifiedInboxService {
       autoReplyCategories: JSON.parse(String(r.auto_reply_categories_json || '[]')) as CommentCategory[],
       requireApprovalForPricing: Boolean(r.require_approval_for_pricing),
       requireApprovalForNegotiation: Boolean(r.require_approval_for_negotiation),
+      aiFallbackPolicy: (r.ai_fallback_policy === 'basic_faq' ? 'basic_faq' : 'hold_until_ready') as 'hold_until_ready' | 'basic_faq',
       inboxMonitoringEnabled: Boolean(r.inbox_monitoring_enabled),
       pollingIntervalSec: Number(r.polling_interval_sec ?? 60),
       lastPolledAt: (r.last_polled_at as string) ?? null,
@@ -611,7 +479,7 @@ export class UnifiedInboxService {
       `UPDATE communication_preferences SET
          mode=$2, auto_reply_comments=$3, auto_reply_dms=$4, auto_reply_categories_json=$5,
          require_approval_for_pricing=$6, require_approval_for_negotiation=$7,
-         inbox_monitoring_enabled=$8, polling_interval_sec=$9, paused_reason=$10, updated_at=$11
+         ai_fallback_policy=$8, inbox_monitoring_enabled=$9, polling_interval_sec=$10, paused_reason=$11, updated_at=$12
        WHERE platform=$1`,
       [
         platform,
@@ -621,6 +489,7 @@ export class UnifiedInboxService {
         JSON.stringify(merged.autoReplyCategories),
         merged.requireApprovalForPricing,
         merged.requireApprovalForNegotiation,
+        merged.aiFallbackPolicy,
         merged.inboxMonitoringEnabled,
         merged.pollingIntervalSec,
         merged.pausedReason,
@@ -1061,16 +930,27 @@ export class UnifiedInboxService {
       // Check strict auto-reply eligibility (ONLY auto-reply to fresh messages within last 10 minutes — never old historical threads!)
       const msgTs = input.createdAt ? Date.parse(input.createdAt) : Date.now();
       const isFreshInbound = !Number.isFinite(msgTs) || Date.now() - msgTs <= 10 * 60_000;
+      const holdBecauseAiOffline =
+        !drafted.isAiGenerated &&
+        prefs.aiFallbackPolicy === 'hold_until_ready' &&
+        classification.category !== 'compliment';
+
       const eligibleForAuto =
         Boolean(input.allowAutoReply) &&
         isFreshInbound &&
         prefs.mode === 'auto_reply' &&
+        !holdBecauseAiOffline &&
         !classification.requiresAttention &&
         !containsPromptInjection(input.bodyText) &&
         Boolean(aiDraftText) &&
         (input.kind === 'comment_thread'
           ? prefs.autoReplyComments && prefs.autoReplyCategories.includes(classification.category)
           : prefs.autoReplyDms);
+
+      if (holdBecauseAiOffline && prefs.mode === 'auto_reply') {
+        recommendedNextAction =
+          'AI provider offline — reply held for review (connect an AI Engine in Settings, or switch fallback policy to Basic FAQ)';
+      }
 
       this.logger.info(
         'inbox',
@@ -1837,9 +1717,32 @@ export class UnifiedInboxService {
     return this.updateConversation(conversationId, { aiDraftText: drafted.draftText });
   }
 
+  async getAiAvailability(): Promise<{ ready: boolean; activeProvider: string | null; reason: string | null }> {
+    try {
+      const res = await this.dbCtx.pool.query<{ name: string; provider_type: string; status: string; enabled: boolean; last_error: string | null }>(
+        `SELECT name, provider_type, status, enabled, last_error FROM ai_connections ORDER BY enabled DESC, updated_at DESC`
+      );
+      const ready = res.rows.find((r) => r.enabled && r.status === 'ready');
+      if (ready) {
+        return { ready: true, activeProvider: ready.name || ready.provider_type, reason: null };
+      }
+      if (res.rows.length === 0) {
+        return { ready: false, activeProvider: null, reason: 'No AI provider connected yet.' };
+      }
+      const first = res.rows[0];
+      return {
+        ready: false,
+        activeProvider: null,
+        reason: first.last_error || `${first.name || first.provider_type} is currently ${first.status}.`,
+      };
+    } catch {
+      return { ready: false, activeProvider: null, reason: 'Unable to check AI provider status.' };
+    }
+  }
+
   async getOverviewStats(): Promise<CommunicationOverviewStatsDTO> {
     await this.initialize();
-    const [convs, msgStats, prefs, igAcc, ttAcc, pendingRes] = await Promise.all([
+    const [convs, msgStats, prefs, igAcc, ttAcc, pendingRes, aiAvailability] = await Promise.all([
       this.listConversations(),
       this.dbCtx.pool.query<{ message_type: string; cnt: string }>(
         `SELECT message_type, count(*)::text cnt FROM inbox_messages WHERE direction='outbound' AND delivery_status='sent' GROUP BY message_type`
@@ -1850,6 +1753,7 @@ export class UnifiedInboxService {
       this.dbCtx.pool.query<{ cnt: string }>(
         `SELECT count(*)::text cnt FROM inbox_pending_replies WHERE status='pending'`
       ),
+      this.getAiAvailability(),
     ]);
 
     const sentMap = new Map(msgStats.rows.map((r) => [r.message_type, Number(r.cnt)]));
@@ -1921,6 +1825,7 @@ export class UnifiedInboxService {
       pendingQueuedReplies: Number(pendingRes.rows[0]?.cnt ?? 0),
       monitoringStatus: connectedAccounts.length === 0 ? 'unavailable' : anyMon ? 'active' : 'paused',
       webhookConfigured: Boolean(process.env.ZERNIO_WEBHOOK_URL || process.env.ZERNIO_WEBHOOK_SECRET),
+      aiAvailability,
       rateLimit: this.zernio.getClient().getRateLimitState(),
       connectedAccounts,
       recentEvents,

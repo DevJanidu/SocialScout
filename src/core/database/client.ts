@@ -1213,6 +1213,33 @@ export async function createDatabase(
         );
       }
 
+      if (!applied.has('0009_phase1_qualification_and_ai_policy')) {
+        const stmts = [
+          `ALTER TABLE communication_preferences ADD COLUMN IF NOT EXISTS ai_fallback_policy TEXT NOT NULL DEFAULT 'hold_until_ready'`,
+          // Non-destructively reconcile rejected/strong-website leads so archived leads are not left with crm_stage='qualified'
+          `UPDATE leads SET stage = 'archived', crm_stage = 'not_interested', updated_at = $1
+           WHERE (rejection_reason IS NOT NULL AND rejection_reason <> '')
+              OR website_status = 'professional_website'
+              OR (website_status = 'upgrade_opportunity' AND website_quality_score >= 78)`,
+          // Reconcile uncontacted relationships whose lead was archived/rejected (preserving any engaged/contacted history)
+          `UPDATE business_relationships br SET stage = 'not_interested', stage_reason = 'Reconciled: business did not pass strict website-opportunity qualification.', updated_at = $1
+           FROM leads l
+           WHERE br.business_id = l.business_id
+             AND l.stage = 'archived'
+             AND br.stage = 'qualified'
+             AND br.confirmed_likes_count = 0
+             AND br.confirmed_comments_count = 0
+             AND br.outreach_attempts_count = 0`,
+        ];
+        await client.query(stmts[0]);
+        await client.query(stmts[1], [now]);
+        await client.query(stmts[2], [now]);
+        await client.query(
+          'INSERT INTO _schema_migrations (id, applied_at) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          ['0009_phase1_qualification_and_ai_policy', now]
+        );
+      }
+
       await client.query('COMMIT');
       lastConnectedAt = now;
     } catch (err) {

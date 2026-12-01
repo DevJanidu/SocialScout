@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createDatabase, type DatabaseContext } from './database/client';
+import { pruneExpiredTemporaryCaches } from './database/retention';
 import { migrateLegacySqliteToPostgres } from './database/migrate-sqlite-data';
 import { WorkSessionService } from './workflow/work-session-service';
 import { WorkHistoryService } from './workflow/work-history-service';
@@ -134,6 +135,7 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
     dropSchemaOnClose: false,
   });
   await dbCtx.runMigrations();
+  void pruneExpiredTemporaryCaches(dbCtx).catch(() => undefined);
   const legacySqlitePath = path.join(options.dataDir, 'agent-os.db');
   let legacyMigration: Awaited<ReturnType<typeof migrateLegacySqliteToPostgres>> | null = null;
   if ((options.migrateLegacySqlite ?? !isTest) && fs.existsSync(legacySqlitePath)) {
@@ -534,8 +536,14 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
 
   const searchProviders = new DiscoverySearchProviderRouter(dbCtx, secretStore, logger);
   const socialDiscovery = new SocialFirstDiscoveryService(dbCtx, businessDiscovery, logger, undefined, searchProviders);
-  const websiteQuality = new WebsiteQualityEngine(dbCtx, browserManager, logger);
+  const websiteQuality = new WebsiteQualityEngine(
+    dbCtx,
+    browserManager,
+    logger,
+    path.join(options.dataDir, 'screenshots')
+  );
   const socialQualifier = new SocialLeadQualifierAndCrmService(dbCtx, logger);
+  const relationships = new RelationshipEngagementService(dbCtx, aiRouter, logger);
 
   const workSession = new WorkSessionService({
     dbCtx,
@@ -547,6 +555,7 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
     websiteQuality,
     leadScorer,
     socialQualifier,
+    relationships,
     aiRegistry,
     aiRouter,
     resourceMonitor,
@@ -603,7 +612,7 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
     workHistory: new WorkHistoryService(dbCtx, options.dataDir),
     unifiedInbox: new UnifiedInboxService(dbCtx, zernio, aiRouter, logger),
     browserConnections: new BrowserConnectionService(dbCtx, options.dataDir, logger),
-    relationships: new RelationshipEngagementService(dbCtx, aiRouter, logger),
+    relationships,
     socialDiscovery,
     searchProviders,
     websiteQuality,

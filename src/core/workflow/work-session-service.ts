@@ -13,6 +13,7 @@ import { CITY_BOUNDING_BOXES } from '../discovery/overture-provider';
 import type { SocialFirstDiscoveryService } from '../discovery/social-first-discovery';
 import type { WebsiteQualityEngine } from '../auditing/website-quality-engine';
 import type { SocialLeadQualifierAndCrmService } from '../scoring/social-lead-qualifier';
+import type { RelationshipEngagementService } from '../social/relationship-engagement-service';
 
 export type WorkSessionStatus =
   | 'idle'
@@ -350,6 +351,7 @@ export interface WorkSessionDeps {
   websiteQuality: WebsiteQualityEngine;
   leadScorer: LeadScoringService;
   socialQualifier: SocialLeadQualifierAndCrmService;
+  relationships?: RelationshipEngagementService;
   aiRegistry: AIProviderRegistry;
   aiRouter: IntelligenceRouter;
   resourceMonitor: ResourceMonitor;
@@ -1794,41 +1796,84 @@ export class WorkSessionService {
   private async stageEngagement(): Promise<void> {
     await this.gate();
     const totalQual = this.instagram.businessesQualified + this.tiktok.businessesQualified;
-    const igBlocker =
-      'Third-party Instagram post retrieval requires Meta Business Discovery Graph API permission (not exposed via Zernio); third-party auto-commenting is prohibited by Meta. Use the Engagement Queue assisted workflow with verified profile links.';
-    const ttBlocker =
-      'TikTok provides no commercial API to read third-party videos or post automated comments. Use the Engagement Queue assisted workflow with verified profile links.';
+    this.setStage('engagement', {
+      status: 'running',
+      detail: totalQual === 0 ? 'Checking qualified businesses for engagement' : `Preparing engagement for ${totalQual} qualified businesses`,
+    });
+    await this.persist();
 
-    if (this.instagram.businessesQualified > 0) this.instagram.blockers.push(igBlocker);
-    if (this.tiktok.businessesQualified > 0) this.tiktok.blockers.push(ttBlocker);
+    let likesPrepared = 0;
+    let commentsPrepared = 0;
+    let profileReviewsPrepared = 0;
+
+    if (this.deps.relationships && this.sessionId && totalQual > 0) {
+      const qualRows = await this.deps.dbCtx.pool.query<{ business_id: string; platform: string }>(
+        `SELECT DISTINCT business_id, platform
+         FROM session_business_items
+         WHERE session_id = $1 AND qualification_outcome = 'qualified'
+         LIMIT 80`,
+        [this.sessionId]
+      );
+
+      for (const row of qualRows.rows) {
+        await this.gate();
+        const plat = row.platform === 'tiktok' ? 'tiktok' : 'instagram';
+        const res = await this.deps.relationships.prepareEngagementForBusiness({
+          businessId: row.business_id,
+          platform: plat,
+          sessionId: this.sessionId,
+        });
+        likesPrepared += res.likesPrepared;
+        commentsPrepared += res.commentsPrepared;
+        profileReviewsPrepared += res.profileReviewsPrepared;
+        if (plat === 'instagram') {
+          this.instagram.engagementDraftsPrepared += res.likesPrepared + res.commentsPrepared + res.profileReviewsPrepared;
+        } else {
+          this.tiktok.engagementDraftsPrepared += res.likesPrepared + res.commentsPrepared + res.profileReviewsPrepared;
+        }
+      }
+      this.counters.engagementDraftsPrepared = likesPrepared + commentsPrepared + profileReviewsPrepared;
+    }
+
+    const totalPrepared = likesPrepared + commentsPrepared + profileReviewsPrepared;
 
     await this.runTask(
       {
         key: 'engagement:prepare',
         taskType: 'engagement.research',
         agentType: 'engagement_assistant',
-        label: 'Check authorized third-party post access for qualified leads',
+        label: 'Prepare genuine engagement drafts & assisted profile reviews',
         stage: 'engagement',
         priority: 40,
       },
       async () => ({
-        result: { qualifiedBusinesses: totalQual, postsIdentified: 0, draftsPrepared: 0 },
+        result: {
+          qualifiedBusinesses: totalQual,
+          likesPrepared,
+          commentsPrepared,
+          profileReviewsPrepared,
+          draftsPrepared: totalPrepared,
+        },
         recordsProcessed: totalQual,
-        resultsProduced: 0,
-        status: 'skipped' as const,
+        resultsProduced: totalPrepared,
+        status: totalPrepared > 0 ? ('completed' as const) : ('skipped' as const),
         zeroReason:
-          totalQual === 0
-            ? 'No qualified Instagram or TikTok businesses available for engagement.'
-            : `No authorized third-party post-content API is connected (never fabricating posts or comments). ${totalQual} qualified business profile(s) are ready for user-assisted engagement in Leads & Engagement Queue.`,
+          totalPrepared > 0
+            ? undefined
+            : totalQual === 0
+              ? 'No qualified Instagram or TikTok businesses available for engagement.'
+              : 'No new engagement items were needed (existing queue items already prepared).',
       })
     );
 
     this.setStage('engagement', {
-      status: 'skipped',
+      status: totalPrepared > 0 ? 'done' : 'skipped',
       detail:
-        totalQual === 0
-          ? 'No qualified leads yet'
-          : `Platform API boundary: ${totalQual} qualified profile(s) ready for user-assisted engagement`,
+        totalPrepared > 0
+          ? `Prepared ${likesPrepared} likes, ${commentsPrepared} comments, and ${profileReviewsPrepared} assisted profile reviews`
+          : totalQual === 0
+            ? 'No qualified leads yet'
+            : `${totalQual} qualified profile(s) already queued in Engagement`,
     });
     this.instagram.currentAgentStatus = 'Completed';
     this.tiktok.currentAgentStatus = 'Completed';

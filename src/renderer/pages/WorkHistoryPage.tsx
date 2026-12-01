@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -38,6 +38,10 @@ type BatchTab =
   | 'engagement'
   | 'rejected'
   | 'activity';
+
+const AnalyticsPage = lazy(() =>
+  import('@renderer/pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage }))
+);
 
 function formatDuration(sec: number): string {
   if (sec <= 0) return '0s';
@@ -409,6 +413,7 @@ function BatchDetailView({
 export function WorkHistoryPage() {
   const [search, setSearch] = useState('');
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [historyView, setHistoryView] = useState<'batches' | 'reports'>('batches');
 
   const batchesQ = useQuery({
     queryKey: ['work-history-batches'],
@@ -446,15 +451,42 @@ export function WorkHistoryPage() {
   return (
     <PageContainer size="wide">
       <PageHeader
-        title="Work History"
-        subtitle="Every workday is automatically saved as an independent dated batch (Asia/Colombo workspace timezone). Revisit any previous day’s businesses, website screenshots, and exports."
+        title="Work History & Reports"
+        subtitle="Browse saved daily work batches by date and review your plain-English daily reports."
         actions={
-          <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12.5px] text-[var(--text-secondary)]">
-            <Calendar className="h-4 w-4" />
-            <span>Grouped by date</span>
+          <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+            <button
+              type="button"
+              onClick={() => setHistoryView('batches')}
+              className={`rounded-md px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                historyView === 'batches'
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Daily Batches
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryView('reports')}
+              className={`rounded-md px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                historyView === 'reports'
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Daily Reports
+            </button>
           </div>
         }
       />
+
+      {historyView === 'reports' ? (
+        <Suspense fallback={<div className="p-8 text-center text-[13px] text-[var(--text-muted)]">Loading reports...</div>}>
+          <AnalyticsPage />
+        </Suspense>
+      ) : (
+        <>
 
       <div className="relative">
         <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
@@ -562,6 +594,8 @@ export function WorkHistoryPage() {
             </div>
           ))}
         </div>
+      )}
+        </>
       )}
     </PageContainer>
   );

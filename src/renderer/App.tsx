@@ -27,7 +27,8 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: 1,
-      staleTime: 2000,
+      staleTime: 5000,
+      gcTime: 60000,
       refetchOnWindowFocus: false,
       refetchIntervalInBackground: false,
     },
@@ -121,12 +122,12 @@ class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex h-screen items-center justify-center bg-[#0d0d0d] p-6 text-[14px] text-red-300">
-          <div className="max-w-md rounded-2xl border border-red-500/25 bg-[#1a1314] p-6">
-            <h2 className="text-[18px] font-semibold text-red-200">Something went wrong</h2>
-            <p className="mt-2 text-[13.5px] text-red-300/90">{this.state.message}</p>
+        <div className="flex h-screen items-center justify-center bg-[var(--bg-canvas)] p-6 text-[14px] text-[var(--text-primary)]">
+          <div className="max-w-md rounded-2xl border border-[var(--danger)]/30 bg-[var(--bg-surface)] p-6">
+            <h2 className="text-[18px] font-semibold text-[var(--danger)]">Something went wrong</h2>
+            <p className="mt-2 text-[13.5px] text-[var(--text-secondary)]">{this.state.message}</p>
             <button
-              className="mt-5 rounded-lg bg-[#1d74f5] px-4 py-2 text-[14px] font-medium text-white cursor-pointer"
+              className="mt-5 rounded-lg bg-[var(--accent)] px-4 py-2 text-[14px] font-medium text-white cursor-pointer"
               onClick={() => this.setState({ hasError: false, message: '' })}
             >
               Reload view

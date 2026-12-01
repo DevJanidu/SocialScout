@@ -39,7 +39,6 @@ import { cn } from '@renderer/lib/utils';
 import { useUIStore, type NavigationSnapshot } from '@renderer/stores/ui-store';
 import { AppBrandLogo } from '@renderer/components/ui/brand-icons';
 import { StatusDot, type BadgeTone } from '@renderer/components/ui/primitives';
-import { SettingsModal } from '@renderer/components/settings/SettingsModal';
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Home,
@@ -607,14 +606,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
 
-        {/* Fluid Content Viewport (28-32px padding) */}
-        <main className="min-w-0 flex-1 overflow-y-auto px-7 sm:px-8 py-7">
+        {/* Fluid Content Viewport */}
+        <main className="min-w-0 flex-1 overflow-y-auto px-5 sm:px-7 py-6">
           {children}
         </main>
       </div>
-
-      {/* MausBot-style Settings Modal */}
-      <SettingsModal />
 
       {/* Clean Toast Notifications */}
       {toasts.length > 0 && (

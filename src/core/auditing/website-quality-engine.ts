@@ -104,9 +104,9 @@ const BOOKING_REGEX =
 const CTA_REGEX = /(book\s+now|get\s+a\s+quote|contact\s+us|call\s+now|schedule|reserve|appointment|enquire|inquire|free\s+consultation)/i;
 const CONTACT_REGEX = /(\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,12}\b|href=["']mailto:|href=["']tel:|contact\s*us|\+?\d[\d\s().-]{7,20}\d)/i;
 
-function resolveScreenshotDir(): string {
-  const dir = fs.existsSync('E:\\')
-    ? 'E:\\SocialScoutData\\screenshots'
+function resolveScreenshotDir(customDir?: string): string {
+  const dir = customDir && customDir.trim()
+    ? path.resolve(customDir)
     : path.resolve(process.cwd(), 'data', 'screenshots');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
@@ -127,7 +127,8 @@ export class WebsiteQualityEngine {
   constructor(
     private readonly dbCtx: DatabaseContext,
     private readonly browserManager: BrowserRuntimeManager,
-    private readonly logger: AppLogger
+    private readonly logger: AppLogger,
+    private readonly screenshotDir?: string
   ) {}
 
   async investigateBusiness(
@@ -292,7 +293,7 @@ export class WebsiteQualityEngine {
           hasLandmarks = domMetrics.landmarks;
 
           if (captureScreenshots && isReachable) {
-            const ssDir = resolveScreenshotDir();
+            const ssDir = resolveScreenshotDir(this.screenshotDir);
             desktopScreenshotPath = path.join(ssDir, `${auditId}-desktop.png`);
             await page.screenshot({ path: desktopScreenshotPath, fullPage: false }).catch(() => {
               desktopScreenshotPath = null;
@@ -306,7 +307,7 @@ export class WebsiteQualityEngine {
           });
 
           if (captureScreenshots && isReachable) {
-            const ssDir = resolveScreenshotDir();
+            const ssDir = resolveScreenshotDir(this.screenshotDir);
             mobileScreenshotPath = path.join(ssDir, `${auditId}-mobile.png`);
             await page.screenshot({ path: mobileScreenshotPath, fullPage: false }).catch(() => {
               mobileScreenshotPath = null;

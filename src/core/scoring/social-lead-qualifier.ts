@@ -343,15 +343,26 @@ export class SocialLeadQualifierAndCrmService {
 
     const opportunityScore = Math.min(100, reasons.reduce((s, r) => s + r.points, 0));
 
-    // Social-first strict gate: MUST have an IG or TikTok profile and meet score threshold
+    // Social-first strict gate: MUST have an IG or TikTok profile, verified identity,
+    // genuine website opportunity (no strong existing website), and meet score threshold
     let qualified = true;
     let rejectionReason: string | null = null;
     if (!primaryPlatform) {
       qualified = false;
       rejectionReason = 'Directory-only business without an identified Instagram or TikTok profile.';
+    } else if (verConf < 45) {
+      qualified = false;
+      rejectionReason = `Insufficient business identity verification evidence (${verConf}/100).`;
     } else if (websiteStatus === 'professional_website') {
       qualified = false;
       rejectionReason = `Existing website is already strong (${websiteQualityScore}/100 with HTTPS, mobile, and booking).`;
+    } else if (
+      websiteStatus === 'upgrade_opportunity' &&
+      websiteQualityScore !== null &&
+      websiteQualityScore >= 78
+    ) {
+      qualified = false;
+      rejectionReason = `Existing website quality (${websiteQualityScore}/100) is already strong; not a priority redesign opportunity.`;
     } else if (opportunityScore < minOpportunityThreshold) {
       qualified = false;
       rejectionReason = `Opportunity score (${opportunityScore}) below configured threshold (${minOpportunityThreshold}).`;
@@ -360,13 +371,14 @@ export class SocialLeadQualifierAndCrmService {
     const now = new Date().toISOString();
     const leadId = existingLead ? String(existingLead.id) : crypto.randomUUID();
     const prevCrm = (existingLead?.crm_stage as CrmStage | undefined) ?? 'discovered';
-    const nextCrm: CrmStage =
-      prevCrm === 'discovered' || prevCrm === 'verified'
-        ? qualified
-          ? 'qualified'
-          : 'not_interested'
+    const nextCrm: CrmStage = !qualified
+      ? prevCrm === 'discovered' || prevCrm === 'verified' || prevCrm === 'qualified'
+        ? 'not_interested'
+        : prevCrm
+      : prevCrm === 'discovered' || prevCrm === 'verified'
+        ? 'qualified'
         : prevCrm;
-    const nextStage = qualified ? (audit ? 'audited' : 'qualified') : 'archived';
+    const nextStage = qualified ? 'qualified' : 'archived';
 
     if (!existingLead) {
       await this.dbCtx.pool.query(

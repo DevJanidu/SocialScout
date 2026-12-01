@@ -336,14 +336,24 @@ export function InboxPage() {
         </div>
       )}
 
+      {/* AI Engine Offline Banner (never hide fallback mode) */}
+      {overview?.aiAvailability && !overview.aiAvailability.ready && (
+        <div className="rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2.5 text-[12.5px] text-[var(--text-primary)] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong className="text-[var(--warning)]">AI Engine offline:</strong>{' '}
+            {overview.aiAvailability.reason || 'No AI provider is currently active.'} Sales enquiries are held for review unless basic FAQ fallback is enabled.
+          </span>
+        </div>
+      )}
+
       {/* Per-Account Sync Error Details (never hide TikTok/IG retrieval failures) */}
       {overview?.connectedAccounts.some((a) => a.lastSyncError) && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-[12px] text-amber-200 space-y-1">
+        <div className="rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2 text-[12px] text-[var(--text-primary)] space-y-1">
           {overview.connectedAccounts
             .filter((a) => a.lastSyncError)
             .map((a) => (
               <div key={a.accountId}>
-                <strong className="capitalize">{a.platform} (@{a.username}):</strong> {a.lastSyncError}
+                <strong className="capitalize text-[var(--warning)]">{a.platform} (@{a.username}):</strong> {a.lastSyncError}
               </div>
             ))}
         </div>
@@ -351,44 +361,64 @@ export function InboxPage() {
 
       {/* Zernio Rate-Limit & Cooldown Banner */}
       {overview?.rateLimit && overview.rateLimit.cooldownSecondsRemaining > 0 && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-[12.5px] text-amber-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2.5 text-[12.5px] text-[var(--text-primary)] flex flex-wrap items-center justify-between gap-2">
           <span>
-            Zernio rate limit cooldown active — resuming automatically in{' '}
+            <strong className="text-[var(--warning)]">Zernio cooldown active</strong> — resuming automatically in{' '}
             <strong>{overview.rateLimit.cooldownSecondsRemaining}s</strong>.
             {overview.pendingQueuedReplies > 0
               ? ` ${overview.pendingQueuedReplies} queued ${overview.pendingQueuedReplies === 1 ? 'reply' : 'replies'} will send automatically.`
               : ''}
           </span>
           {overview.rateLimit.limitPerWindow > 0 && (
-            <span className="text-[11.5px] text-amber-300/80">
+            <span className="text-[11.5px] text-[var(--text-secondary)]">
               Quota: {overview.rateLimit.remaining}/{overview.rateLimit.limitPerWindow}
             </span>
           )}
         </div>
       )}
 
-      {/* 9 Inbox Tabs */}
-      <div className="flex flex-wrap gap-1.5">
-        {INBOX_TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={`rounded-full px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
-              tab === t.id
-                ? 'bg-[var(--accent)] text-white'
-                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
-            }`}
+      {/* Compact Single-Row Filter Bar (5 Primary Tabs + Status Select) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            { id: 'all', label: 'All' },
+            { id: 'instagram', label: 'Instagram' },
+            { id: 'tiktok', label: 'TikTok' },
+            { id: 'comments', label: 'Comments' },
+            { id: 'needs_attention', label: 'Needs Attention' },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`rounded-full px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                tab === t.id
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <div className="w-44">
+          <Select
+            value={['unread', 'potential_clients', 'interested', 'completed'].includes(tab) ? tab : 'all'}
+            onChange={(e) => setTab(e.target.value)}
           >
-            {t.label}
-          </button>
-        ))}
+            <option value="all">More filters...</option>
+            <option value="unread">Unread</option>
+            <option value="potential_clients">Potential Clients</option>
+            <option value="interested">Interested Clients</option>
+            <option value="completed">Completed</option>
+          </Select>
+        </div>
       </div>
 
-      {/* Split Workspace */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Split Workspace — side-by-side even at 1020x660 */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
         {/* Left: Conversation List */}
-        <Card className="lg:col-span-4 flex flex-col overflow-hidden">
+        <Card className="md:col-span-4 flex flex-col overflow-hidden">
           <div className="border-b border-[var(--border-subtle)] p-3">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
@@ -455,7 +485,7 @@ export function InboxPage() {
         </Card>
 
         {/* Right: Active Conversation & AI Assistant */}
-        <Card className="lg:col-span-8 flex flex-col overflow-hidden">
+        <Card className="md:col-span-8 flex flex-col overflow-hidden">
           {!selectedConv ? (
             <div className="p-10">
               <EmptyState

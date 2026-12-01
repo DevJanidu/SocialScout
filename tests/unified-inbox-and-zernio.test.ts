@@ -133,10 +133,21 @@ describe('Zernio Unified Inbox, Comment & DM Agents, Knowledge Base & Safeguards
        ON CONFLICT (id) DO NOTHING`
     );
     const keySpy = vi.spyOn(rt.zernio, 'getApiKey').mockResolvedValue('test_zernio_key');
+    const aiSpy = vi.spyOn(rt.aiRouter, 'route').mockResolvedValue({
+      success: true,
+      outputText: 'Our restaurant websites with online ordering and booking start from $350! Would you like a free concept preview?',
+      providerType: 'freellmapi',
+      modelId: 'test-model',
+      cached: false,
+      latencyMs: 120,
+      tokensIn: 50,
+      tokensOut: 25,
+    } as any);
     await rt.unifiedInbox.updatePreferences('instagram', {
       mode: 'auto_reply',
       autoReplyDms: true,
       requireApprovalForPricing: false,
+      aiFallbackPolicy: 'hold_until_ready',
       pausedReason: null,
     });
 
@@ -185,6 +196,7 @@ describe('Zernio Unified Inbox, Comment & DM Agents, Knowledge Base & Safeguards
 
     sendSpy.mockRestore();
     keySpy.mockRestore();
+    aiSpy.mockRestore();
   });
 
   it('queues replies on Zernio 429 rate limit without disconnecting and flushes after cooldown', async () => {
