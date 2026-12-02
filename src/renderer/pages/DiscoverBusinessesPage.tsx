@@ -590,7 +590,7 @@ export function DiscoverBusinessesPage() {
           </div>
           <Textarea
             rows={7}
-            className="text-[13px]"
+            className="max-h-[360px] text-[13px]"
             value={csvText}
             onChange={(e) => setCsvText(e.target.value)}
             placeholder="Paste your CSV list here..."

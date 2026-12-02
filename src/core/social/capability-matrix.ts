@@ -35,7 +35,7 @@ export function buildPlatformCapabilityMatrix(
 ): PlatformCapabilityMatrixDTO {
   const igAcc = accounts.find((a) => a.platform === 'instagram');
   const ttAcc = accounts.find((a) => a.platform === 'tiktok');
-  const igConnected = Boolean(igAcc && igAcc.status === 'verified');
+  const igConnected = Boolean(igAcc && igAcc.status === 'verified' && igAcc.externalProvider === 'meta');
   const ttConnected = Boolean(ttAcc && ttAcc.status === 'verified');
 
   const rows: PlatformCapabilityRow[] = [
@@ -45,8 +45,10 @@ export function buildPlatformCapabilityMatrix(
       instagram: igConnected ? 'supported' : 'permission_required',
       tiktok: ttConnected ? 'supported' : 'permission_required',
       instagramDetail: igConnected
-        ? `Connected via Zernio OAuth (@${igAcc?.username ?? 'account'})`
-        : 'Connect Instagram Business/Creator account via Zernio OAuth.',
+        ? `Connected via Meta Instagram API with Unified Login (@${igAcc?.username ?? 'account'})`
+        : igAcc?.externalProvider === 'zernio'
+          ? 'Legacy Zernio connection detected. Reconnect with Meta (Instagram API with Unified Login).'
+          : 'Connect Instagram Business/Creator account via Meta Unified Login (graph.facebook.com).',
       tiktokDetail: ttConnected
         ? `Connected via Zernio OAuth (@${ttAcc?.username ?? 'account'}) with auto-refreshing tokens`
         : 'Connect TikTok account via Zernio OAuth.',

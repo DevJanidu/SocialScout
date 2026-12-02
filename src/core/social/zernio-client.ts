@@ -54,11 +54,35 @@ export class ZernioApiError extends Error {
     message: string,
     public readonly code: 'AUTH_ERROR' | 'RATE_LIMITED' | 'NETWORK_ERROR' | 'API_ERROR',
     public readonly httpStatus?: number,
-    public readonly retryAfterSeconds?: number
+    public readonly retryAfterSeconds?: number,
+    public readonly providerErrorCode?: string
   ) {
     super(message);
     this.name = 'ZernioApiError';
   }
+}
+
+export interface ZernioInboxResponseMeta {
+  accountsQueried: number;
+  accountsFailed: number;
+  failedAccounts: Array<{ accountId?: string; platform?: string; error?: string; code?: string }>;
+  accountsSkipped: Array<{ accountId?: string; platform?: string; reason?: string; code?: string }>;
+  lastUpdated: string | null;
+}
+
+function parseInboxMeta(raw: unknown): ZernioInboxResponseMeta {
+  const m = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    accountsQueried: typeof m.accountsQueried === 'number' ? m.accountsQueried : 0,
+    accountsFailed: typeof m.accountsFailed === 'number' ? m.accountsFailed : 0,
+    failedAccounts: Array.isArray(m.failedAccounts)
+      ? (m.failedAccounts as ZernioInboxResponseMeta['failedAccounts'])
+      : [],
+    accountsSkipped: Array.isArray(m.accountsSkipped)
+      ? (m.accountsSkipped as ZernioInboxResponseMeta['accountsSkipped'])
+      : [],
+    lastUpdated: typeof m.lastUpdated === 'string' ? m.lastUpdated : null,
+  };
 }
 
 function normalizeStringArray(raw: unknown): string[] {
@@ -176,6 +200,74 @@ function parseAccount(raw: Record<string, unknown>): ZernioAccountDTO | null {
     raw.permissions ?? raw.grantedPermissions ?? raw.scopes ?? raw.capabilities
   );
 
+  const meta = raw.metadata && typeof raw.metadata === 'object' ? (raw.metadata as Record<string, unknown>) : {};
+  const profileData =
+    meta.profileData && typeof meta.profileData === 'object'
+      ? (meta.profileData as Record<string, unknown>)
+      : {};
+  const extraData =
+    profileData.extraData && typeof profileData.extraData === 'object'
+      ? (profileData.extraData as Record<string, unknown>)
+      : {};
+
+  // Parse actual account type (crucial for TikTok Personal vs Business Account verification!)
+  const rawTikTokType = typeof raw.tiktokAccountType === 'string' ? raw.tiktokAccountType.trim().toLowerCase() : '';
+  const rawExtraType = typeof extraData.accountType === 'string' ? extraData.accountType.trim().toLowerCase() : '';
+  const isBusinessAccount =
+    typeof extraData.isBusinessAccount === 'boolean'
+      ? extraData.isBusinessAccount
+      : rawTikTokType === 'business' || rawExtraType === 'business'
+        ? true
+        : rawTikTokType === 'personal' || rawExtraType === 'personal'
+          ? false
+          : null;
+
+  let accountType: ZernioAccountDTO['accountType'] = 'unknown';
+  if (rawTikTokType === 'business' || rawExtraType === 'business' || isBusinessAccount === true) {
+    accountType = 'business';
+  } else if (rawTikTokType === 'personal' || rawExtraType === 'personal' || isBusinessAccount === false) {
+    accountType = 'personal';
+  } else if (rawTikTokType === 'creator' || rawExtraType === 'creator') {
+    accountType = 'creator';
+  }
+
+  const rawLane = String(raw.integrationLane ?? meta.apiFlavor ?? '').trim().toLowerCase();
+  const integrationLane: ZernioAccountDTO['integrationLane'] =
+    rawLane === 'business' ? 'business' : rawLane === 'developer' ? 'developer' : 'unknown';
+
+  const platformUserId =
+    typeof raw.platformUserId === 'string' && raw.platformUserId.trim()
+      ? raw.platformUserId.trim()
+      : typeof profileData.id === 'string' && profileData.id.trim()
+        ? profileData.id.trim()
+        : null;
+
+  const profileUrl =
+    typeof raw.profileUrl === 'string' && raw.profileUrl.trim()
+      ? raw.profileUrl.trim()
+      : typeof profileData.profileUrl === 'string' && profileData.profileUrl.trim()
+        ? profileData.profileUrl.trim()
+        : null;
+
+  const instagramScopedId =
+    typeof meta.instagramScopedId === 'string' && meta.instagramScopedId.trim()
+      ? meta.instagramScopedId.trim()
+      : typeof extraData.instagramScopedId === 'string' && extraData.instagramScopedId.trim()
+        ? extraData.instagramScopedId.trim()
+        : null;
+
+  const tiktokCommentAuthorId =
+    typeof meta.tiktokCommentAuthorId === 'string' && meta.tiktokCommentAuthorId.trim()
+      ? meta.tiktokCommentAuthorId.trim()
+      : null;
+
+  const messagingRestriction =
+    typeof raw.messagingRestriction === 'string' && raw.messagingRestriction.trim()
+      ? raw.messagingRestriction.trim()
+      : raw.messagingRestriction && typeof raw.messagingRestriction === 'object'
+        ? JSON.stringify(raw.messagingRestriction)
+        : null;
+
   return {
     id,
     profileId,
@@ -188,6 +280,14 @@ function parseAccount(raw: Record<string, unknown>): ZernioAccountDTO | null {
     healthDetails: null,
     tokenExpiresAt,
     grantedPermissions: permissions,
+    accountType,
+    integrationLane,
+    platformUserId,
+    profileUrl,
+    instagramScopedId,
+    tiktokCommentAuthorId,
+    messagingRestriction,
+    isBusinessAccount,
   };
 }
 
@@ -232,6 +332,31 @@ function parseHealthResponse(raw: Record<string, unknown>): SocialAccountHealthD
   const issues = normalizeStringArray(raw.issues);
   const recommendations = normalizeStringArray(raw.recommendations);
 
+  const integrationLane =
+    typeof raw.integrationLane === 'string' && raw.integrationLane.trim()
+      ? raw.integrationLane.trim().toLowerCase()
+      : null;
+
+  const messagingRestriction =
+    typeof raw.messagingRestriction === 'string' && raw.messagingRestriction.trim()
+      ? raw.messagingRestriction.trim()
+      : raw.messagingRestriction && typeof raw.messagingRestriction === 'object'
+        ? JSON.stringify(raw.messagingRestriction)
+        : null;
+
+  const inboundRaw =
+    raw.inboundActivity && typeof raw.inboundActivity === 'object'
+      ? (raw.inboundActivity as Record<string, unknown>)
+      : null;
+  const inboundActivity = inboundRaw
+    ? {
+        firstMessageAt: typeof inboundRaw.firstMessageAt === 'string' ? inboundRaw.firstMessageAt : null,
+        lastMessageAt: typeof inboundRaw.lastMessageAt === 'string' ? inboundRaw.lastMessageAt : null,
+        firstCommentAt: typeof inboundRaw.firstCommentAt === 'string' ? inboundRaw.firstCommentAt : null,
+        lastCommentAt: typeof inboundRaw.lastCommentAt === 'string' ? inboundRaw.lastCommentAt : null,
+      }
+    : null;
+
   return {
     rawStatus,
     tokenValid,
@@ -244,6 +369,9 @@ function parseHealthResponse(raw: Record<string, unknown>): SocialAccountHealthD
     issues,
     recommendations,
     checkedAt: new Date().toISOString(),
+    integrationLane,
+    messagingRestriction,
+    inboundActivity,
   };
 }
 
@@ -298,6 +426,7 @@ export async function fetchSafeAvatarDataUrl(
 export class ZernioClient {
   private readonly baseUrl: string;
   private readonly inFlightGets = new Map<string, Promise<unknown>>();
+  private readonly lastInboxMeta = new Map<string, ZernioInboxResponseMeta>();
   private activeRequests = 0;
   private readonly maxConcurrent = 2;
   private readonly waitQueue: Array<{ priority: ZernioRequestPriority; resolve: () => void }> = [];
@@ -485,6 +614,13 @@ export class ZernioClient {
                 ? parsed.message
                 : '') || `Zernio API returned HTTP ${res.status}`;
 
+        const errCode =
+          typeof parsed?.code === 'string'
+            ? parsed.code
+            : parsed?.error && typeof parsed.error === 'object' && typeof (parsed.error as Record<string, unknown>).code === 'string'
+              ? String((parsed.error as Record<string, unknown>).code)
+              : undefined;
+
         this.updateHeadersFromResponse(res.headers, res.status, res.ok ? undefined : errMsg);
 
         if (!res.ok) {
@@ -492,7 +628,9 @@ export class ZernioClient {
             throw new ZernioApiError(
               `Zernio rejected your API key (${res.status}): ${errMsg}`,
               'AUTH_ERROR',
-              res.status
+              res.status,
+              undefined,
+              errCode
             );
           }
           if (res.status === 429) {
@@ -502,10 +640,11 @@ export class ZernioClient {
               `Zernio rate limit reached (429): ${errMsg}`,
               'RATE_LIMITED',
               429,
-              retrySec
+              retrySec,
+              errCode
             );
           }
-          throw new ZernioApiError(errMsg, 'API_ERROR', res.status);
+          throw new ZernioApiError(errMsg, 'API_ERROR', res.status, undefined, errCode);
         }
 
         return (parsed ?? {}) as T;
@@ -687,10 +826,18 @@ export class ZernioClient {
     }
   }
 
-  async listInboxConversations(
+  getLastInboxMeta(kind: 'conversations' | 'comments', platform?: string): ZernioInboxResponseMeta | null {
+    return this.lastInboxMeta.get(`${kind}:${platform ?? 'all'}`) ?? null;
+  }
+
+  async listInboxConversationsWithMeta(
     apiKey: string,
-    query: { profileId?: string; accountId?: string; platform?: string; limit?: number } = {}
-  ): Promise<Array<Record<string, unknown>>> {
+    query: { profileId?: string; accountId?: string; platform?: string; limit?: number; cursor?: string } = {}
+  ): Promise<{
+    items: Array<Record<string, unknown>>;
+    meta: ZernioInboxResponseMeta;
+    pagination: { hasMore: boolean; nextCursor: string | null };
+  }> {
     const raw = await this.requestJson<Record<string, unknown>>(
       apiKey,
       '/inbox/conversations',
@@ -699,11 +846,48 @@ export class ZernioClient {
         accountId: query.accountId,
         platform: query.platform,
         limit: query.limit ? String(query.limit) : undefined,
+        cursor: query.cursor,
       },
       2
     );
     const list = (raw.conversations ?? raw.data ?? raw.items ?? []) as unknown[];
-    return Array.isArray(list) ? list.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')) : [];
+    const items = Array.isArray(list)
+      ? list.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      : [];
+    const pag = raw.pagination && typeof raw.pagination === 'object' ? (raw.pagination as Record<string, unknown>) : {};
+    const meta = parseInboxMeta(raw.meta);
+    this.lastInboxMeta.set(`conversations:${query.platform ?? 'all'}`, meta);
+    return {
+      items,
+      meta,
+      pagination: {
+        hasMore: Boolean(pag.hasMore),
+        nextCursor: typeof pag.nextCursor === 'string' ? pag.nextCursor : null,
+      },
+    };
+  }
+
+  async listInboxConversations(
+    apiKey: string,
+    query: { profileId?: string; accountId?: string; platform?: string; limit?: number } = {}
+  ): Promise<Array<Record<string, unknown>>> {
+    const res = await this.listInboxConversationsWithMeta(apiKey, query);
+    return res.items;
+  }
+
+  async getConversationDetail(
+    apiKey: string,
+    conversationId: string,
+    accountId: string
+  ): Promise<Record<string, unknown> | null> {
+    const raw = await this.requestJson<Record<string, unknown>>(
+      apiKey,
+      `/inbox/conversations/${encodeURIComponent(conversationId)}`,
+      { accountId },
+      3
+    );
+    const data = raw.data ?? raw.conversation ?? raw;
+    return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
   }
 
   async getConversationMessages(
@@ -735,10 +919,13 @@ export class ZernioClient {
     );
   }
 
-  async listInboxCommentedPosts(
+  async listInboxCommentedPostsWithMeta(
     apiKey: string,
     query: { profileId?: string; accountId?: string; platform?: string; limit?: number } = {}
-  ): Promise<Array<Record<string, unknown>>> {
+  ): Promise<{
+    items: Array<Record<string, unknown>>;
+    meta: ZernioInboxResponseMeta;
+  }> {
     const raw = await this.requestJson<Record<string, unknown>>(
       apiKey,
       '/inbox/comments',
@@ -751,7 +938,20 @@ export class ZernioClient {
       2
     );
     const list = (raw.posts ?? raw.comments ?? raw.data ?? raw.items ?? []) as unknown[];
-    return Array.isArray(list) ? list.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')) : [];
+    const items = Array.isArray(list)
+      ? list.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      : [];
+    const meta = parseInboxMeta(raw.meta);
+    this.lastInboxMeta.set(`comments:${query.platform ?? 'all'}`, meta);
+    return { items, meta };
+  }
+
+  async listInboxCommentedPosts(
+    apiKey: string,
+    query: { profileId?: string; accountId?: string; platform?: string; limit?: number } = {}
+  ): Promise<Array<Record<string, unknown>>> {
+    const res = await this.listInboxCommentedPostsWithMeta(apiKey, query);
+    return res.items;
   }
 
   async getPostComments(

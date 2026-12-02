@@ -34,6 +34,8 @@ import { WebsiteAuditEngine } from './auditing/website-auditor';
 import { LeadScoringService } from './scoring/lead-scorer';
 import { SocialAccountService } from './social/social-service';
 import { ZernioService } from './social/zernio-service';
+import { MetaInstagramService } from './social/meta-instagram-service';
+import { MetaInstagramFeaturesService } from './social/meta-instagram-features';
 import { EngagementService } from './engagement/engagement-service';
 import { CampaignAndAnalyticsService } from './analytics/analytics-service';
 import { createInternalApiServer, type InternalApiServer } from './server/internal-api';
@@ -97,6 +99,8 @@ export interface AppRuntime {
   leadScorer: LeadScoringService;
   socialAccounts: SocialAccountService;
   zernio: ZernioService;
+  metaInstagram: MetaInstagramService;
+  metaInstagramFeatures: MetaInstagramFeaturesService;
   engagement: EngagementService;
   analytics: CampaignAndAnalyticsService;
   agentMemory: AgentMemoryService;
@@ -182,7 +186,7 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
     logger,
     options.schedulerIntervalMs ?? 15_000
   );
-  const browserManager = new BrowserRuntimeManager(options.dataDir, logger);
+  const browserManager = new BrowserRuntimeManager(options.dataDir, logger, 600_000, settings);
   const businessDiscovery = new BusinessDiscoveryService(dbCtx.db, logger);
   const websiteAuditor = new WebsiteAuditEngine(dbCtx.db, browserManager, settings, logger);
   const leadScorer = new LeadScoringService(dbCtx.db, logger);
@@ -191,6 +195,16 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
     apiBaseUrl: options.zernioApiBaseUrl,
     openExternalUrl: options.openExternalUrl,
   });
+  const metaInstagram = new MetaInstagramService(dbCtx, logger, {
+    openExternalUrl: options.openExternalUrl,
+    settings,
+    secretStore,
+  });
+  await metaInstagram.loadStoredConfiguration();
+  const metaInstagramFeatures = new MetaInstagramFeaturesService(dbCtx, metaInstagram, logger);
+  if (!isTest) {
+    metaInstagramFeatures.startSchedulerPoller(60_000);
+  }
   const engagement = new EngagementService(dbCtx.db, aiRouter, logger);
   const agentMemory = new AgentMemoryService(dbCtx.db);
   const autonomousQualifier = new AutonomousLeadQualifier(
@@ -545,7 +559,11 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
     path.join(options.dataDir, 'screenshots')
   );
   const socialQualifier = new SocialLeadQualifierAndCrmService(dbCtx, logger);
-  const relationships = new RelationshipEngagementService(dbCtx, aiRouter, logger);
+  const browserConnections = new BrowserConnectionService(dbCtx, options.dataDir, logger, settings);
+  const relationships = new RelationshipEngagementService(dbCtx, aiRouter, logger, {
+    browserConnections,
+    searchProviders,
+  });
 
   const workSession = new WorkSessionService({
     dbCtx,
@@ -577,8 +595,7 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
   await scheduler.initialize();
   await socialAccounts.initialize();
 
-  const unifiedInbox = new UnifiedInboxService(dbCtx, zernio, aiRouter, logger);
-  const browserConnections = new BrowserConnectionService(dbCtx, options.dataDir, logger);
+  const unifiedInbox = new UnifiedInboxService(dbCtx, zernio, aiRouter, logger, metaInstagram);
   const dataManagement = new DataManagementService(dbCtx, options.dataDir, backupDir, logger, {
     stopActiveWork: async () => {
       await workSession.endDay().catch(() => undefined);
@@ -622,6 +639,8 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
     leadScorer,
     socialAccounts,
     zernio,
+    metaInstagram,
+    metaInstagramFeatures,
     engagement,
     analytics,
     agentMemory,
@@ -647,6 +666,7 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
       supervisor.stop();
       scheduler.stop();
       await workSession.shutdown();
+      metaInstagramFeatures.stopSchedulerPoller();
       await runtime.unifiedInbox.shutdown();
       await runtime.browserConnections.shutdown();
       await orchestrator.stop();
@@ -660,6 +680,14 @@ export async function createAppRuntime(options: AppRuntimeOptions): Promise<AppR
   };
 
   runtime.internalApi = createInternalApiServer(runtime);
+  metaInstagram.setLocalServerControls({
+    getLocalServerStatus: () => ({
+      running: Boolean(runtime.internalApi.address),
+      port: runtime.internalApi.port,
+      address: runtime.internalApi.address,
+    }),
+    restartLocalServer: (newPort: number) => runtime.internalApi.restart(newPort),
+  });
 
   const currentSettings = await settings.getAll();
   if ((options.startInternalApi ?? true) && currentSettings.internalApiEnabled) {

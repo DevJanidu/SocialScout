@@ -234,12 +234,11 @@ describe('Phase 2.1 — Zernio Connection, Health Endpoint & Avatar Caching (Rea
     const ig = socialList.find((a) => a.platform === 'instagram');
     const tt = socialList.find((a) => a.platform === 'tiktok');
 
-    // Instagram avatar cached as data:image/png;base64,... (works under strict CSP!)
-    expect(ig?.profilePictureUrl?.startsWith('data:image/png;base64,')).toBe(true);
-    expect(ig?.connectionHealth).toBe('connected');
-    expect(ig?.healthDetails?.canPost).toBe(true);
-    expect(ig?.healthDetails?.canFetchAnalytics).toBe(true);
-    expect(ig?.supportedOperations.find((o) => o.operation === 'Publish content')?.support).toBe('supported');
+    // Instagram has migrated to Meta Unified Login — Zernio must NOT sync/manage Instagram in social_accounts,
+    // while TikTok continues syncing via Zernio with full health checks & avatar caching.
+    const rawZernioIg = connected.accounts.find((a) => a.platform === 'instagram');
+    expect(rawZernioIg?.profilePictureUrl?.startsWith('data:image/png;base64,')).toBe(true);
+    expect(ig?.externalProvider).not.toBe('zernio');
 
     // TikTok 24h access token with healthy Zernio status MUST be 'connected' (NEVER false 'expiring_soon'!)
     expect(tt?.profilePictureUrl).toBeNull(); // Broken 404 avatar gracefully falls back to null (platform icon)!

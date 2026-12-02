@@ -51,6 +51,9 @@ const PLATFORM_META: Record<
 function getHealthDisplay(
   acc: SocialAccountDTO
 ): { tone: BadgeTone; label: string; needsManualAction: boolean } {
+  if (acc.platform === 'instagram' && acc.externalProvider === 'zernio') {
+    return { tone: 'danger', label: 'Reconnect with Meta', needsManualAction: true };
+  }
   if (acc.status === 'not_configured') {
     return { tone: 'neutral', label: 'Not connected', needsManualAction: false };
   }

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BarChart3,
@@ -22,6 +22,7 @@ import {
   Pause,
   Play,
   Power,
+  RefreshCw,
   ScrollText,
   Search,
   Settings,
@@ -121,12 +122,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const statusMenuRef = useRef<HTMLDivElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const lastNavTriggerMsRef = useRef<number>(0);
+  const refreshingRef = useRef(false);
 
-  // Global keyboard shortcuts (Ctrl+,, Alt+Left, Alt+Right), mouse side buttons, Electron app-command, and browser popstate
+  const handleFullRefresh = useCallback(
+    async (hardReload = false) => {
+      if (hardReload) {
+        window.location.reload();
+        return;
+      }
+      if (refreshingRef.current) return;
+      refreshingRef.current = true;
+      setIsRefreshing(true);
+      const startedAt = Date.now();
+      try {
+        await qc.invalidateQueries();
+        await qc.refetchQueries({ type: 'active' });
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 350) {
+          await new Promise((r) => setTimeout(r, 350 - elapsed));
+        }
+        pushToast('success', 'App refreshed with latest data');
+      } catch (err) {
+        pushToast('error', `Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        refreshingRef.current = false;
+        setIsRefreshing(false);
+      }
+    },
+    [qc, pushToast]
+  );
+
+  // Global keyboard shortcuts (Ctrl+,, Ctrl+R / F5, Alt+Left, Alt+Right), mouse side buttons, Electron app-command, and browser popstate
   useEffect(() => {
     const triggerHistoryNav = (direction: 'back' | 'forward') => {
       const now = Date.now();
@@ -141,6 +172,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if ((e.ctrlKey || e.metaKey) && e.key === ',') {
         e.preventDefault();
         openSettings();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        void handleFullRefresh(e.shiftKey);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === 'F5') {
+        e.preventDefault();
+        void handleFullRefresh(false);
         return;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
@@ -196,7 +237,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener('popstate', onPopState);
       unsubscribeIpc?.();
     };
-  }, [openSettings, goBack, goForward, restoreFromPopstate]);
+  }, [openSettings, goBack, goForward, restoreFromPopstate, handleFullRefresh]);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -223,6 +264,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     queryFn: () => getApi().workSession.get(),
     refetchInterval: 2500,
   });
+
+  const inboxOverviewQ = useQuery({
+    queryKey: ['inbox-overview'],
+    queryFn: () => getApi().inbox.getOverview(),
+    refetchInterval: 15_000,
+  });
+
+  const metaStatusQ = useQuery({
+    queryKey: ['meta-instagram-status'],
+    queryFn: () => getApi().metaInstagram.getStatus(),
+    refetchInterval: 20_000,
+  });
+
+  const igConnected = Boolean(
+    metaStatusQ.data && !metaStatusQ.data.setupRequired && metaStatusQ.data.connectedAccounts.some((a) => a.status === 'connected')
+  );
+
+  useEffect(() => {
+    const unsub = getApi().inbox.onEvent?.(() => {
+      void qc.invalidateQueries({ queryKey: ['inbox-overview'] });
+    });
+    return () => unsub?.();
+  }, [qc]);
+
+  const totalInboxUnread =
+    (inboxOverviewQ.data?.unreadInstagramMessages ?? 0) +
+    (inboxOverviewQ.data?.unreadTikTokMessages ?? 0) +
+    (inboxOverviewQ.data?.newComments ?? 0);
 
   const sessionMut = useMutation({
     mutationFn: (action: 'start' | 'pause' | 'resume' | 'endDay' | 'emergencyStop') =>
@@ -306,80 +375,107 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               <ChevronRight className="h-4 w-4" />
             </button>
+            <button
+              type="button"
+              onClick={(e) => void handleFullRefresh(e.shiftKey)}
+              disabled={isRefreshing}
+              aria-label="Refresh app data"
+              title="Refresh app data (Ctrl+R / F5 · Shift+Click for hard reload)"
+              className={cn(
+                'ml-0.5 flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors',
+                isRefreshing
+                  ? 'text-[var(--accent)] cursor-wait'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer'
+              )}
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', isRefreshing && 'animate-spin')} />
+            </button>
           </div>
         </div>
 
-        {/* Center subtle status pill (click to Pause / Resume / Stop) */}
-        <div className="titlebar-no-drag relative" ref={statusMenuRef}>
+        {/* Center independent status pills: Discovery (explicit session) & Inbox (always-on when connected) */}
+        <div className="titlebar-no-drag flex items-center gap-2">
+          <div className="relative" ref={statusMenuRef}>
+            <button
+              type="button"
+              onClick={() => setStatusMenuOpen((v) => !v)}
+              className="flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <StatusDot tone={statusInfo.tone} />
+              <span>Discovery · {statusInfo.label}</span>
+              <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            </button>
+
+            {statusMenuOpen && (
+              <div className="animate-expand absolute left-1/2 top-10 z-50 w-64 -translate-x-1/2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl">
+                <div className="px-3 py-2 text-[11.5px] text-[var(--text-muted)]">
+                  Potential client discovery · Pausing does not stop Inbox or Engagement.
+                </div>
+                <button
+                  type="button"
+                  disabled={
+                    ['running', 'starting', 'resuming', 'ending', 'emergency_stopped'].includes(mode) ||
+                    orchMutation.isPending
+                  }
+                  onClick={() =>
+                    orchMutation.mutate(
+                      ['paused', 'on_break', 'interrupted'].includes(mode) ? 'resume' : 'start'
+                    )
+                  }
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+                >
+                  <Play className="h-4 w-4 text-emerald-400" />
+                  <span>
+                    {['paused', 'on_break', 'interrupted'].includes(mode)
+                      ? 'Resume discovery'
+                      : 'Start discovery'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={mode !== 'running' || orchMutation.isPending}
+                  onClick={() => orchMutation.mutate('pause')}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+                >
+                  <Pause className="h-4 w-4 text-amber-400" />
+                  <span>Pause discovery</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    !['running', 'starting', 'resuming', 'paused', 'on_break', 'interrupted'].includes(
+                      mode
+                    ) || orchMutation.isPending
+                  }
+                  onClick={() => orchMutation.mutate('endDay')}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+                >
+                  <Square className="h-4 w-4 text-[var(--text-secondary)]" />
+                  <span>Stop discovery</span>
+                </button>
+                <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  disabled={orchMutation.isPending}
+                  onClick={() => orchMutation.mutate('emergencyStop')}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] text-red-400 hover:bg-[var(--danger-soft)] cursor-pointer"
+                >
+                  <OctagonAlert className="h-4 w-4" />
+                  <span>Emergency stop</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
-            onClick={() => setStatusMenuOpen((v) => !v)}
-            className="flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[12.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            onClick={() => (igConnected ? setRoute('inbox') : openSettings('social'))}
+            title={igConnected ? 'Instagram Inbox active independently of Discovery' : 'Connect Instagram in Social Accounts'}
+            className="flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
           >
-            <StatusDot tone={statusInfo.tone} />
-            <span>This computer · {statusInfo.label}</span>
-            <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <StatusDot tone={igConnected ? 'success' : 'warning'} />
+            <span>Inbox · {igConnected ? 'Connected' : 'Needs attention'}</span>
           </button>
-
-          {statusMenuOpen && (
-            <div className="animate-expand absolute left-1/2 top-10 z-50 w-60 -translate-x-1/2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-2xl">
-              <div className="px-3 py-2 text-[12px] text-[var(--text-muted)]">
-                Daily work session
-              </div>
-              <button
-                type="button"
-                disabled={
-                  ['running', 'starting', 'resuming', 'ending', 'emergency_stopped'].includes(mode) ||
-                  orchMutation.isPending
-                }
-                onClick={() =>
-                  orchMutation.mutate(
-                    ['paused', 'on_break', 'interrupted'].includes(mode) ? 'resume' : 'start'
-                  )
-                }
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
-              >
-                <Play className="h-4 w-4 text-emerald-400" />
-                <span>
-                  {['paused', 'on_break', 'interrupted'].includes(mode)
-                    ? 'Resume work'
-                    : 'Start Day'}
-                </span>
-              </button>
-              <button
-                type="button"
-                disabled={mode !== 'running' || orchMutation.isPending}
-                onClick={() => orchMutation.mutate('pause')}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
-              >
-                <Pause className="h-4 w-4 text-amber-400" />
-                <span>Pause work</span>
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !['running', 'starting', 'resuming', 'paused', 'on_break', 'interrupted'].includes(
-                    mode
-                  ) || orchMutation.isPending
-                }
-                onClick={() => orchMutation.mutate('endDay')}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
-              >
-                <Square className="h-4 w-4 text-[var(--text-secondary)]" />
-                <span>End Day</span>
-              </button>
-              <div className="my-1 h-px bg-[var(--border-subtle)]" />
-              <button
-                type="button"
-                disabled={orchMutation.isPending}
-                onClick={() => orchMutation.mutate('emergencyStop')}
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13.5px] text-red-400 hover:bg-[var(--danger-soft)] cursor-pointer"
-              >
-                <OctagonAlert className="h-4 w-4" />
-                <span>Emergency stop</span>
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Right: Settings gear + Native Window Controls */}
@@ -483,7 +579,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                               active ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                             )}
                           />
-                          <span className="truncate">{item.label}</span>
+                          <span className="truncate flex-1">{item.label}</span>
+                          {item.id === 'inbox' && totalInboxUnread > 0 && (
+                            <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white">
+                              {totalInboxUnread > 99 ? '99+' : totalInboxUnread}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -529,6 +630,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 >
                   <Sparkles className="h-4 w-4 text-[var(--text-muted)]" />
                   <span>AI Connections</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    void handleFullRefresh(false);
+                  }}
+                  disabled={isRefreshing}
+                  className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <RefreshCw className={cn('h-4 w-4 text-[var(--text-muted)]', isRefreshing && 'animate-spin')} />
+                    Refresh all data
+                  </span>
+                  <span className="text-[12px] text-[var(--text-muted)]">Ctrl+R</span>
                 </button>
                 <button
                   type="button"

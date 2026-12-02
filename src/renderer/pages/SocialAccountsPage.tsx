@@ -1,14 +1,14 @@
 import { PageContainer, PageHeader } from '@renderer/components/ui/primitives';
-import { SocialAccountsPanel } from '@renderer/components/connections/SocialAccountsPanel';
+import { MetaInstagramPanel } from '@renderer/components/connections/MetaInstagramPanel';
 
 export function SocialAccountsPage() {
   return (
     <PageContainer size="comfortable">
       <PageHeader
         title="Social Accounts"
-        subtitle="Manage your connected Instagram and TikTok accounts."
+        subtitle="Manage your connected Instagram account."
       />
-      <SocialAccountsPanel />
+      <MetaInstagramPanel />
     </PageContainer>
   );
 }

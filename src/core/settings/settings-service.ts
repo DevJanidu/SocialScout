@@ -18,6 +18,8 @@ export const DEFAULT_APP_SETTINGS: AppSettingsDTO = {
   websiteAuditMaxLinks: 12,
   websiteAuditTimeoutMs: 15_000,
   browserHeadlessDefault: true,
+  browserPreference: 'auto',
+  braveExecutablePath: null,
   internalApiEnabled: true,
   internalApiPort: 47831,
 };

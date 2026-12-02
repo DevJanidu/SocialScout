@@ -5,6 +5,7 @@ import { getApi } from '@renderer/lib/api';
 import { formatRelativeTime } from '@renderer/lib/utils';
 import { useUIStore } from '@renderer/stores/ui-store';
 import { ProviderGlyph } from '@renderer/components/ui/brand-icons';
+import { InstagramDiscoveryPanels } from '@renderer/components/instagram/InstagramDiscoveryPanels';
 import {
   Badge,
   Button,
@@ -33,7 +34,6 @@ type LeadViewTab =
 const VIEW_TABS: Array<{ id: LeadViewTab; label: string }> = [
   { id: 'all', label: 'All leads' },
   { id: 'instagram', label: 'Instagram' },
-  { id: 'tiktok', label: 'TikTok' },
   { id: 'no_website', label: 'No verified website' },
   { id: 'redesign', label: 'Website redesign' },
   { id: 'engagement_ready', label: 'Engagement ready' },
@@ -176,6 +176,10 @@ export function LeadsPage() {
             Refresh
           </Button>
         }
+      />
+
+      <InstagramDiscoveryPanels
+        leads={allLeads.map((l) => ({ id: l.id, businessName: l.businessName }))}
       />
 
       {/* Date Window Quick Filters */}

@@ -5,6 +5,7 @@ import { getApi } from '@renderer/lib/api';
 import { formatNumber } from '@renderer/lib/utils';
 import { humanizeMessage } from '@renderer/lib/human-language';
 import { useUIStore } from '@renderer/stores/ui-store';
+import { InstagramAnalyticsSection } from '@renderer/components/instagram/InstagramAnalyticsSection';
 import {
   Badge,
   Button,
@@ -98,6 +99,8 @@ export function AnalyticsPage({ embedded = false }: { embedded?: boolean } = {})
       )}
 
       {/* Client Acquisition Conversion Funnel (Confirmed Events Only) */}
+      <InstagramAnalyticsSection />
+
       <Card className="p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

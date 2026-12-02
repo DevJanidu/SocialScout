@@ -1,789 +1,974 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  BookOpen,
-  CheckCircle2,
+  Archive,
+  Check,
+  CheckCheck,
+  Clock,
+  ExternalLink,
+  EyeOff,
   Inbox as InboxIcon,
+  MoreHorizontal,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
-  ShieldAlert,
-  Sliders,
+  SlidersHorizontal,
   Sparkles,
-  UserCheck,
+  Trash2,
+  User,
+  X,
 } from 'lucide-react';
-import type {
-  CommunicationMode,
-  InboxConversationDTO,
-  RelationshipStatus,
-} from '@core/social/unified-inbox-service';
 import { getApi } from '@renderer/lib/api';
-import { formatRelativeTime } from '@renderer/lib/utils';
+import { cn, formatRelativeTime } from '@renderer/lib/utils';
 import { useUIStore } from '@renderer/stores/ui-store';
-import { ProviderGlyph } from '@renderer/components/ui/brand-icons';
-import {
-  Badge,
-  Button,
-  Card,
-  EmptyState,
-  Input,
-  Modal,
-  PageContainer,
-  PageHeader,
-  Select,
-  StatusDot,
-  Switch,
-  Textarea,
-} from '@renderer/components/ui/primitives';
+import { Button, Modal } from '@renderer/components/ui/primitives';
+import { InstagramInboxToolsPanel } from '@renderer/components/instagram/InstagramInboxToolsPanel';
 
-const PROCESSING_STATUS_LABELS: Record<string, string> = {
-  reading: 'Reading conversation',
-  preparing_response: 'Preparing response',
-  waiting_for_zernio: 'Waiting for Zernio availability',
-  reply_sent: 'Reply sent',
-};
+type InboxFilterTab = 'all' | 'unread';
+type InboxTypeFilter = 'all' | 'dm' | 'comments' | 'archived';
 
-const INBOX_TABS = [
-  { id: 'all', label: 'All Messages' },
-  { id: 'instagram', label: 'Instagram Messages' },
-  { id: 'tiktok', label: 'TikTok Messages' },
-  { id: 'comments', label: 'Comments' },
-  { id: 'unread', label: 'Unread' },
-  { id: 'potential_clients', label: 'Potential Clients' },
-  { id: 'interested', label: 'Interested Clients' },
-  { id: 'needs_attention', label: 'Needs My Attention' },
-  { id: 'completed', label: 'Completed Conversations' },
-] as const;
-
-const RELATIONSHIP_OPTIONS: Array<{ value: RelationshipStatus; label: string }> = [
-  { value: 'new', label: 'New' },
-  { value: 'general', label: 'General' },
-  { value: 'potential_client', label: 'Potential Client' },
-  { value: 'interested', label: 'Interested' },
-  { value: 'demo_requested', label: 'Demo Requested' },
-  { value: 'client', label: 'Client' },
-  { value: 'do_not_contact', label: 'Do Not Contact' },
+const AVATAR_TONES = [
+  'bg-indigo-500/25 text-indigo-200',
+  'bg-emerald-500/25 text-emerald-200',
+  'bg-amber-500/25 text-amber-200',
+  'bg-sky-500/25 text-sky-200',
+  'bg-rose-500/25 text-rose-200',
+  'bg-violet-500/25 text-violet-200',
 ];
+
+function getAvatarTone(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_TONES[hash % AVATAR_TONES.length];
+}
+
+function getContactDisplayName(conv: {
+  senderName: string | null;
+  senderUsername: string | null;
+  senderHandle: string;
+}): string {
+  if (conv.senderName && conv.senderName.trim()) return conv.senderName.trim();
+  const handle = (conv.senderUsername || conv.senderHandle || '').replace(/^@/, '').trim();
+  if (handle && handle !== '_' && handle !== 'contact' && handle !== 'commenter') return handle;
+  return 'Instagram User';
+}
+
+function getContactHandle(conv: { senderUsername: string | null; senderHandle: string }): string | null {
+  const raw = (conv.senderUsername || conv.senderHandle || '').replace(/^@/, '').trim();
+  if (!raw || raw === '_' || raw === 'contact' || raw === 'commenter') return null;
+  return `@${raw}`;
+}
+
+function getDateSeparatorLabel(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfMsg = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfMsg) / 86_400_000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+}
+
+function formatMessageClock(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+function Avatar({
+  name,
+  url,
+  seed,
+  size = 'md',
+}: {
+  name: string;
+  url?: string | null;
+  seed: string;
+  size?: 'sm' | 'md';
+}) {
+  const cls = size === 'sm' ? 'h-9 w-9 text-[13px]' : 'h-10 w-10 text-[14px]';
+  const initial = (name.replace(/^@/, '').trim()[0] || 'I').toUpperCase();
+  if (url) {
+    return (
+      <img
+        src={url}
+        alt={name}
+        className={cn(cls, 'shrink-0 rounded-full object-cover border border-[var(--border-subtle)]')}
+      />
+    );
+  }
+  return (
+    <div
+      className={cn(
+        cls,
+        'shrink-0 rounded-full flex items-center justify-center font-semibold select-none',
+        getAvatarTone(seed)
+      )}
+    >
+      {initial}
+    </div>
+  );
+}
 
 export function InboxPage() {
   const qc = useQueryClient();
   const { pushToast } = useUIStore();
 
-  const [tab, setTab] = useState<string>('all');
+  const [filterTab, setFilterTab] = useState<InboxFilterTab>('all');
+  const [typeFilter, setTypeFilter] = useState<InboxTypeFilter>('all');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
-  const [kbModalOpen, setKbModalOpen] = useState(false);
-  const [autoModalOpen, setAutoModalOpen] = useState(false);
+  const [userEditedReply, setUserEditedReply] = useState(false);
 
-  // Knowledge base edit state
-  const [kbName, setKbName] = useState('JaniduDev');
-  const [kbPortfolio, setKbPortfolio] = useState('https://janidudev.com');
-  const [kbEmail, setKbEmail] = useState('hello@janidudev.com');
-  const [kbServicesText, setKbServicesText] = useState('');
-  const [kbOffersText, setKbOffersText] = useState('');
-  const [kbPaymentTerms, setKbPaymentTerms] = useState('');
-  const [kbTone, setKbTone] = useState('');
-  const [kbHours, setKbHours] = useState('');
+  const [showTypeMenu, setShowTypeMenu] = useState(false);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
+  const [showToolsModal, setShowToolsModal] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const overviewQ = useQuery({
-    queryKey: ['inbox-overview'],
-    queryFn: () => getApi().inbox.getOverview(),
-    refetchInterval: 8000,
-  });
-
-  const convsQ = useQuery({
-    queryKey: ['inbox-conversations', tab, search],
-    queryFn: () => getApi().inbox.listConversations({ tab, search }),
-    refetchInterval: 6000,
-  });
-
-  const prefsQ = useQuery({
-    queryKey: ['inbox-preferences'],
-    queryFn: () => getApi().inbox.getPreferences(),
-  });
-
-  const kbQ = useQuery({
-    queryKey: ['inbox-kb'],
-    queryFn: () => getApi().inbox.getKnowledgeBase(),
-    enabled: kbModalOpen,
-  });
-
-  const msgsQ = useQuery({
-    queryKey: ['inbox-messages', selectedId],
-    queryFn: () => getApi().inbox.getMessages(selectedId!),
-    enabled: Boolean(selectedId),
-    refetchInterval: 5000,
-  });
-
-  const conversations = convsQ.data ?? [];
-  const selectedConv: InboxConversationDTO | null =
-    conversations.find((c) => c.id === selectedId) ?? conversations[0] ?? null;
-
-  useEffect(() => {
-    if (!selectedId && conversations[0]) {
-      setSelectedId(conversations[0].id);
-    }
-  }, [conversations, selectedId]);
-
-  useEffect(() => {
-    if (selectedConv) {
-      setReplyText(selectedConv.aiDraftText ?? '');
-    }
-  }, [selectedConv?.id, selectedConv?.aiDraftText]);
-
-  useEffect(() => {
-    if (kbQ.data) {
-      setKbName(kbQ.data.businessName);
-      setKbPortfolio(kbQ.data.portfolioUrl);
-      setKbEmail(kbQ.data.contactEmail);
-      setKbServicesText(kbQ.data.services.join('\n'));
-      setKbOffersText(kbQ.data.offers.join('\n'));
-      setKbPaymentTerms(kbQ.data.paymentTerms);
-      setKbTone(kbQ.data.communicationTone);
-      setKbHours(kbQ.data.businessHours);
-    }
-  }, [kbQ.data]);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const invalidateInbox = () => {
-    void qc.invalidateQueries({ queryKey: ['inbox-overview'] });
     void qc.invalidateQueries({ queryKey: ['inbox-conversations'] });
     void qc.invalidateQueries({ queryKey: ['inbox-messages'] });
-    void qc.invalidateQueries({ queryKey: ['inbox-preferences'] });
+    void qc.invalidateQueries({ queryKey: ['inbox-overview'] });
   };
+
+  // Real-time Electron IPC push updates from Meta webhooks & sync
+  useEffect(() => {
+    const unsub = getApi().inbox.onEvent?.(() => {
+      invalidateInbox();
+    });
+    return () => {
+      unsub?.();
+    };
+  }, []);
+
+  const convsQ = useQuery({
+    queryKey: ['inbox-conversations', typeFilter, search],
+    queryFn: () =>
+      getApi().inbox.listConversations({
+        tab: typeFilter === 'archived' ? 'archived' : typeFilter === 'comments' ? 'comments' : 'instagram',
+        search: search.trim() || undefined,
+      }),
+    refetchInterval: 15_000,
+  });
+
+  const allIgConvs = useMemo(() => {
+    const rows = (convsQ.data ?? []).filter((c) => c.platform === 'instagram');
+    const byType =
+      typeFilter === 'dm'
+        ? rows.filter((c) => c.kind === 'dm')
+        : typeFilter === 'comments'
+          ? rows.filter((c) => c.kind === 'comment_thread')
+          : rows;
+    if (filterTab === 'unread') {
+      return byType.filter((c) => !c.isRead || c.unreadCount > 0);
+    }
+    return byType;
+  }, [convsQ.data, typeFilter, filterTab]);
+
+  const unreadCount = useMemo(
+    () => (convsQ.data ?? []).filter((c) => c.platform === 'instagram' && (!c.isRead || c.unreadCount > 0)).length,
+    [convsQ.data]
+  );
+
+  // Keep selected conversation valid
+  useEffect(() => {
+    if (!selectedId && allIgConvs.length > 0) {
+      setSelectedId(allIgConvs[0].id);
+    } else if (selectedId && allIgConvs.length > 0 && !allIgConvs.some((c) => c.id === selectedId)) {
+      setSelectedId(allIgConvs[0].id);
+    }
+  }, [allIgConvs, selectedId]);
+
+  const selectedConv = useMemo(
+    () => allIgConvs.find((c) => c.id === selectedId) ?? null,
+    [allIgConvs, selectedId]
+  );
+
+  const messagesQ = useQuery({
+    queryKey: ['inbox-messages', selectedConv?.id],
+    queryFn: () => getApi().inbox.getMessages(selectedConv!.id),
+    enabled: Boolean(selectedConv?.id),
+    refetchInterval: 15_000,
+  });
+
+  const messages = messagesQ.data ?? [];
+
+  const effectiveLastInboundAt = useMemo(() => {
+    if (selectedConv?.lastInboundAt) return selectedConv.lastInboundAt;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].direction === 'inbound') return messages[i].createdAt;
+    }
+    return null;
+  }, [selectedConv?.lastInboundAt, messages]);
+
+  // Check Meta 24-hour DM reply eligibility silently in background (only surfaces UI notice if closed)
+  const dmEligibilityQ = useQuery({
+    queryKey: ['meta-dm-eligibility', selectedConv?.id, effectiveLastInboundAt],
+    queryFn: () =>
+      getApi().metaInstagram.checkDmEligibility({
+        recipientIgsid: selectedConv!.senderId || '',
+        lastInboundAt: effectiveLastInboundAt,
+      }),
+    enabled: Boolean(selectedConv && selectedConv.kind === 'dm' && selectedConv.senderId),
+    staleTime: 30_000,
+  });
+
+  // Mark conversation read on open
+  useEffect(() => {
+    if (!selectedConv) return;
+    if (!selectedConv.isRead || selectedConv.unreadCount > 0) {
+      void getApi()
+        .inbox.updateConversation(selectedConv.id, { isRead: true, unreadCount: 0 })
+        .then(() => invalidateInbox())
+        .catch(() => undefined);
+    }
+  }, [selectedConv?.id]);
+
+  // Reset composer when switching conversations
+  useEffect(() => {
+    setReplyText('');
+    setUserEditedReply(false);
+    setShowHeaderMenu(false);
+  }, [selectedConv?.id]);
+
+  // Smooth auto-scroll on new messages
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [selectedConv?.id, messages.length]);
+
+  // Auto-resize composer textarea cleanly
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [replyText]);
 
   const syncMut = useMutation({
     mutationFn: () => getApi().inbox.syncFromZernio(),
     onSuccess: (res) => {
       invalidateInbox();
-      const totalNew = res.instagram.newMessagesImported + res.tiktok.newMessagesImported;
-      const errors = [res.instagram.error, res.tiktok.error].filter(Boolean);
-      if (errors.length > 0 && totalNew === 0) {
-        pushToast('info', `Zernio sync checked: ${errors[0]}`);
+      if (res.instagram.error) {
+        pushToast('error', res.instagram.error);
+      } else if (res.instagram.newMessagesImported > 0) {
+        pushToast('success', `Synced ${res.instagram.newMessagesImported} new message(s).`);
+      } else if (res.instagram.conversationsChecked === 0) {
+        pushToast('info', 'Meta returned no Instagram DM conversations. Check Inbox diagnostics in Social Accounts.');
       } else {
-        pushToast('success', `Synced Zernio Inbox (${totalNew} new message${totalNew === 1 ? '' : 's'}).`);
+        pushToast('info', 'Meta returned no new messages from the conversations checked.');
       }
     },
-    onError: (err) => pushToast('error', String(err)),
-  });
-
-  const monitorMut = useMutation({
-    mutationFn: (enabled: boolean) => getApi().inbox.setMonitoring(enabled),
-    onSuccess: (_res, enabled) => {
-      invalidateInbox();
-      pushToast('info', enabled ? 'Inbox Monitoring is now active.' : 'Inbox Monitoring paused.');
-    },
+    onError: () => pushToast('error', 'Unable to synchronize messages. Try again.'),
   });
 
   const sendMut = useMutation({
-    mutationFn: () =>
+    mutationFn: (override?: { replyText: string; retryMessageId?: string }) =>
       getApi().inbox.sendReply({
         conversationId: selectedConv!.id,
-        replyText,
+        replyText: override?.replyText ?? replyText,
+        retryMessageId: override?.retryMessageId,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       invalidateInbox();
       if (res.sent) {
-        setReplyText('');
-        pushToast('success', 'Reply sent via Zernio.');
+        if (!vars?.retryMessageId) {
+          setReplyText('');
+          setUserEditedReply(false);
+        }
       } else {
-        pushToast('error', res.error || 'Could not deliver reply via Zernio.');
+        pushToast('error', res.error || 'Could not send message. Try again.');
       }
     },
-    onError: (err) => pushToast('error', String(err)),
+    onError: (err) => pushToast('error', err instanceof Error ? err.message : 'Could not send message.'),
   });
 
-  const regenMut = useMutation({
+  const draftMut = useMutation({
     mutationFn: (convId: string) => getApi().inbox.regenerateDraft(convId),
     onSuccess: (updated) => {
       invalidateInbox();
-      setReplyText(updated.aiDraftText ?? '');
-      pushToast('success', 'Fresh AI reply draft prepared.');
+      if (updated.aiDraftText) {
+        setReplyText(updated.aiDraftText);
+        setUserEditedReply(false);
+        textareaRef.current?.focus();
+      } else {
+        pushToast('info', 'No AI draft available for this conversation.');
+      }
     },
+    onError: () => pushToast('error', 'Could not prepare AI draft.'),
   });
 
   const updateConvMut = useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: Parameters<ReturnType<typeof getApi>['inbox']['updateConversation']>[1] }) =>
-      getApi().inbox.updateConversation(id, patch),
-    onSuccess: () => invalidateInbox(),
-  });
-
-  const updatePrefMut = useMutation({
     mutationFn: ({
-      platform,
+      id,
       patch,
     }: {
-      platform: 'instagram' | 'tiktok';
-      patch: Parameters<ReturnType<typeof getApi>['inbox']['updatePreferences']>[1];
-    }) => getApi().inbox.updatePreferences(platform, patch),
+      id: string;
+      patch: Parameters<ReturnType<typeof getApi>['inbox']['updateConversation']>[1];
+      toast?: string;
+    }) => getApi().inbox.updateConversation(id, patch),
+    onSuccess: (_res, vars) => {
+      invalidateInbox();
+      setShowHeaderMenu(false);
+      if (vars.toast) pushToast('info', vars.toast);
+    },
+    onError: () => pushToast('error', 'Could not update conversation.'),
+  });
+
+  const deleteConvMut = useMutation({
+    mutationFn: (id: string) => getApi().inbox.deleteConversation(id, { ignoreFutureMessages: false }),
+    onSuccess: () => {
+      setConfirmDeleteId(null);
+      setSelectedId(null);
+      invalidateInbox();
+      pushToast('info', 'Conversation deleted.');
+    },
+    onError: () => pushToast('error', 'Could not delete conversation.'),
+  });
+
+  const hideCommentMut = useMutation({
+    mutationFn: (commentId: string) => getApi().metaInstagram.setCommentHidden({ commentId, hide: true }),
+    onSuccess: () => pushToast('info', 'Comment hidden on Instagram.'),
+    onError: () => pushToast('error', 'Could not hide comment.'),
+  });
+
+  const deleteCommentMut = useMutation({
+    mutationFn: (commentId: string) => getApi().metaInstagram.deleteComment(commentId),
     onSuccess: () => {
       invalidateInbox();
-      pushToast('success', 'Communication automation settings saved.');
+      pushToast('info', 'Comment deleted on Instagram.');
     },
+    onError: () => pushToast('error', 'Could not delete comment.'),
   });
 
-  const saveKbMut = useMutation({
-    mutationFn: () =>
-      getApi().inbox.updateKnowledgeBase({
-        businessName: kbName.trim() || 'JaniduDev',
-        portfolioUrl: kbPortfolio.trim() || 'https://janidudev.com',
-        contactEmail: kbEmail.trim() || 'hello@janidudev.com',
-        services: kbServicesText.split('\n').map((s) => s.trim()).filter(Boolean),
-        offers: kbOffersText.split('\n').map((s) => s.trim()).filter(Boolean),
-        paymentTerms: kbPaymentTerms.trim(),
-        communicationTone: kbTone.trim(),
-        businessHours: kbHours.trim(),
-      }),
-    onSuccess: () => {
-      setKbModalOpen(false);
-      void qc.invalidateQueries({ queryKey: ['inbox-kb'] });
-      pushToast('success', 'JaniduDev Business Knowledge Base updated.');
-    },
-  });
-
-  const overview = overviewQ.data;
-  const monitoringOn = overview?.monitoringStatus === 'active';
+  const canReply = selectedConv?.kind === 'dm' ? (dmEligibilityQ.data?.canReply ?? true) : true;
+  const latestOutboundId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].direction === 'outbound') return messages[i].id;
+    }
+    return null;
+  }, [messages]);
 
   return (
-    <PageContainer size="wide">
-      <PageHeader
-        title="Unified Inbox"
-        subtitle="Manage Instagram (@janidudevstudio) and TikTok (@janidu_dev) comments, direct messages, and client enquiries through Zernio."
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12.5px]">
-              <StatusDot
-                tone={
-                  overview?.monitoringStatus === 'active'
-                    ? 'success'
-                    : overview?.monitoringStatus === 'paused'
-                      ? 'warning'
-                      : 'neutral'
-                }
-              />
-              <span>
-                Inbox Monitoring:{' '}
-                <strong className="capitalize">{overview?.monitoringStatus ?? 'paused'}</strong>
-              </span>
-              <Switch
-                checked={monitoringOn}
-                onCheckedChange={(on) => monitorMut.mutate(on)}
-              />
-            </div>
-            <Button variant="secondary" size="sm" onClick={() => setAutoModalOpen(true)}>
-              <Sliders className="h-3.5 w-3.5" />
-              Automation
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => setKbModalOpen(true)}>
-              <BookOpen className="h-3.5 w-3.5" />
-              Knowledge Base
-            </Button>
-            <Button
-              variant="default"
-              size="sm"
+    <div className="flex h-full min-h-0 w-full overflow-hidden bg-[var(--bg-app)]">
+      {/* Left Pane: Clean Conversation List */}
+      <aside className="flex w-[310px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-card)]/40">
+        {/* List Header */}
+        <div className="flex items-center justify-between px-4 pt-4 pb-3">
+          <h1 className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">Inbox</h1>
+          <div className="relative flex items-center gap-1">
+            <button
+              type="button"
+              title="Sync messages"
               disabled={syncMut.isPending}
               onClick={() => syncMut.mutate()}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncMut.isPending ? 'animate-spin' : ''}`} />
-              Sync Zernio
-            </Button>
-          </div>
-        }
-      />
-
-      {/* Connected Zernio Account Routing Badges + Live Pipeline Activity */}
-      {overview && overview.connectedAccounts.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 text-[12px]">
-          <div className="flex flex-wrap items-center gap-2.5">
-            {overview.connectedAccounts.map((acc) => (
-              <div
-                key={acc.accountId}
-                title={acc.lastSyncError ? `Sync issue: ${acc.lastSyncError}` : acc.lastSyncedAt ? `Last synced ${formatRelativeTime(acc.lastSyncedAt)}` : undefined}
-                className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 ${
-                  acc.lastSyncError
-                    ? 'border-amber-500/40 bg-amber-500/10'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-card)]'
-                }`}
-              >
-                <ProviderGlyph provider={acc.platform} className="h-4 w-4" />
-                <span className="font-medium text-[var(--text-primary)]">@{acc.username}</span>
-                {acc.lastSyncError ? (
-                  <Badge tone="warning">Sync error</Badge>
-                ) : (
-                  <>
-                    <Badge tone={acc.canReplyComments ? 'success' : 'neutral'}>Comments</Badge>
-                    <Badge tone={acc.canReplyMessages ? 'success' : 'neutral'}>DMs</Badge>
-                  </>
-                )}
-                {acc.lastSyncedAt && (
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    {formatRelativeTime(acc.lastSyncedAt)}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="flex items-center gap-2 text-[var(--text-secondary)]">
-            <Badge tone={overview.webhookConfigured ? 'success' : 'neutral'}>
-              {overview.webhookConfigured ? 'Webhook Active' : 'Polling (60s)'}
-            </Badge>
-            <Badge tone="success">Replies sent: {overview.confirmedMessageReplies + overview.confirmedCommentReplies}</Badge>
-            <Badge tone="info">Unread: {overview.unreadInstagramMessages + overview.unreadTikTokMessages + overview.newComments}</Badge>
-            {overview.pendingQueuedReplies > 0 && (
-              <Badge tone="warning">Queued: {overview.pendingQueuedReplies}</Badge>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* AI Engine Offline Banner (never hide fallback mode) */}
-      {overview?.aiAvailability && !overview.aiAvailability.ready && (
-        <div className="rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2.5 text-[12.5px] text-[var(--text-primary)] flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <strong className="text-[var(--warning)]">AI Engine offline:</strong>{' '}
-            {overview.aiAvailability.reason || 'No AI provider is currently active.'} Sales enquiries are held for review unless basic FAQ fallback is enabled.
-          </span>
-        </div>
-      )}
-
-      {/* Per-Account Sync Error Details (never hide TikTok/IG retrieval failures) */}
-      {overview?.connectedAccounts.some((a) => a.lastSyncError) && (
-        <div className="rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2 text-[12px] text-[var(--text-primary)] space-y-1">
-          {overview.connectedAccounts
-            .filter((a) => a.lastSyncError)
-            .map((a) => (
-              <div key={a.accountId}>
-                <strong className="capitalize text-[var(--warning)]">{a.platform} (@{a.username}):</strong> {a.lastSyncError}
-              </div>
-            ))}
-        </div>
-      )}
-
-      {/* Zernio Rate-Limit & Cooldown Banner */}
-      {overview?.rateLimit && overview.rateLimit.cooldownSecondsRemaining > 0 && (
-        <div className="rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2.5 text-[12.5px] text-[var(--text-primary)] flex flex-wrap items-center justify-between gap-2">
-          <span>
-            <strong className="text-[var(--warning)]">Zernio cooldown active</strong> — resuming automatically in{' '}
-            <strong>{overview.rateLimit.cooldownSecondsRemaining}s</strong>.
-            {overview.pendingQueuedReplies > 0
-              ? ` ${overview.pendingQueuedReplies} queued ${overview.pendingQueuedReplies === 1 ? 'reply' : 'replies'} will send automatically.`
-              : ''}
-          </span>
-          {overview.rateLimit.limitPerWindow > 0 && (
-            <span className="text-[11.5px] text-[var(--text-secondary)]">
-              Quota: {overview.rateLimit.remaining}/{overview.rateLimit.limitPerWindow}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Compact Single-Row Filter Bar (5 Primary Tabs + Status Select) */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-1.5">
-          {[
-            { id: 'all', label: 'All' },
-            { id: 'instagram', label: 'Instagram' },
-            { id: 'tiktok', label: 'TikTok' },
-            { id: 'comments', label: 'Comments' },
-            { id: 'needs_attention', label: 'Needs Attention' },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`rounded-full px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
-                tab === t.id
-                  ? 'bg-[var(--accent)] text-white'
-                  : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {t.label}
+              <RefreshCw className={cn('h-4 w-4', syncMut.isPending && 'animate-spin')} />
             </button>
-          ))}
-        </div>
-        <div className="w-44">
-          <Select
-            value={['unread', 'potential_clients', 'interested', 'completed'].includes(tab) ? tab : 'all'}
-            onChange={(e) => setTab(e.target.value)}
-          >
-            <option value="all">More filters...</option>
-            <option value="unread">Unread</option>
-            <option value="potential_clients">Potential Clients</option>
-            <option value="interested">Interested Clients</option>
-            <option value="completed">Completed</option>
-          </Select>
-        </div>
-      </div>
+            <button
+              type="button"
+              title="Filter & Inbox tools"
+              onClick={() => setShowTypeMenu((v) => !v)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
 
-      {/* Split Workspace — side-by-side even at 1020x660 */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-        {/* Left: Conversation List */}
-        <Card className="md:col-span-4 flex flex-col overflow-hidden">
-          <div className="border-b border-[var(--border-subtle)] p-3">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
-              <Input
-                className="pl-9"
-                placeholder="Search sender or message..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="divide-y divide-[var(--border-subtle)] max-h-[580px] overflow-y-auto">
-            {conversations.length === 0 ? (
-              <div className="p-6 text-center text-[13px] text-[var(--text-muted)]">
-                No conversations in this view yet. Press <strong>Sync Zernio</strong> to check for new Instagram & TikTok messages or comments.
-              </div>
-            ) : (
-              conversations.map((c) => {
-                const isSelected = selectedConv?.id === c.id;
-                return (
+            {showTypeMenu && (
+              <div className="absolute right-0 top-9 z-30 w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-xl">
+                {(
+                  [
+                    { id: 'all', label: 'All messages' },
+                    { id: 'dm', label: 'Direct messages' },
+                    { id: 'comments', label: 'Comments' },
+                    { id: 'archived', label: 'Archived' },
+                  ] as const
+                ).map((item) => (
                   <button
-                    key={c.id}
+                    key={item.id}
                     type="button"
-                    onClick={() => setSelectedId(c.id)}
-                    className={`w-full px-4 py-3 text-left transition-colors cursor-pointer ${
-                      isSelected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
-                    }`}
+                    onClick={() => {
+                      setTypeFilter(item.id);
+                      setShowTypeMenu(false);
+                    }}
+                    className={cn(
+                      'flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[12.5px] transition-colors',
+                      typeFilter === item.id
+                        ? 'bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    )}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <ProviderGlyph provider={c.platform} className="h-4 w-4 shrink-0" />
-                        <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
-                          @{c.senderHandle}
-                        </span>
-                      </div>
-                      <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                        {formatRelativeTime(c.latestMessageAt)}
-                      </span>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-[12.5px] text-[var(--text-secondary)]">
-                      {c.latestMessageText || 'No messages yet'}
-                    </p>
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <Badge tone={c.kind === 'comment_thread' ? 'info' : 'neutral'}>
-                        {c.kind === 'comment_thread' ? 'Comment' : 'DM'}
-                      </Badge>
-                      {c.status === 'needs_attention' && <Badge tone="warning">Needs Attention</Badge>}
-                      {c.unreadCount > 0 && <Badge tone="info">{c.unreadCount} unread</Badge>}
-                      {c.processingStatus !== 'idle' && PROCESSING_STATUS_LABELS[c.processingStatus] && (
-                        <Badge tone={c.processingStatus === 'waiting_for_zernio' ? 'warning' : 'success'}>
-                          {PROCESSING_STATUS_LABELS[c.processingStatus]}
-                        </Badge>
-                      )}
-                      {c.relationshipStatus !== 'new' && c.relationshipStatus !== 'general' && (
-                        <Badge tone="success">{c.relationshipStatus.replace(/_/g, ' ')}</Badge>
-                      )}
-                    </div>
+                    <span>{item.label}</span>
+                    {typeFilter === item.id && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
                   </button>
-                );
-              })
+                ))}
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTypeMenu(false);
+                    setShowToolsModal(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Comment rules &amp; mentions
+                </button>
+              </div>
             )}
           </div>
-        </Card>
+        </div>
 
-        {/* Right: Active Conversation & AI Assistant */}
-        <Card className="md:col-span-8 flex flex-col overflow-hidden">
-          {!selectedConv ? (
-            <div className="p-10">
-              <EmptyState
-                icon={InboxIcon}
-                title="Select a conversation"
-                description="Incoming Instagram and TikTok comments and direct messages synced from Zernio appear here with contextual JaniduDev reply drafts."
-              />
+        {/* Search Input */}
+        <div className="px-4 pb-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search"
+              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-9 pr-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none transition-colors"
+            />
+          </div>
+        </div>
+
+        {/* Minimal All / Unread Tabs */}
+        <div className="flex items-center gap-5 px-4 pb-2.5 border-b border-[var(--border-subtle)] text-[13px]">
+          <button
+            type="button"
+            onClick={() => setFilterTab('all')}
+            className={cn(
+              'pb-1 font-medium transition-colors',
+              filterTab === 'all'
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+            )}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilterTab('unread')}
+            className={cn(
+              'flex items-center gap-1.5 pb-1 font-medium transition-colors',
+              filterTab === 'unread'
+                ? 'text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+            )}
+          >
+            <span>Unread</span>
+            {unreadCount > 0 && (
+              <span className="rounded-full bg-[var(--accent)]/20 px-1.5 py-0.2 text-[11px] text-[var(--accent)] tabular-nums">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Independently Scrollable Conversation List */}
+        <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1">
+          {convsQ.isLoading ? (
+            <div className="space-y-2 p-2">
+              {[1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-14 rounded-xl bg-[var(--bg-surface)]/60 animate-pulse" />
+              ))}
+            </div>
+          ) : allIgConvs.length === 0 ? (
+            <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
+              <InboxIcon className="h-7 w-7 text-[var(--text-muted)]/60 mb-2.5" />
+              <div className="text-[13.5px] font-medium text-[var(--text-secondary)]">
+                {filterTab === 'unread' ? 'No unread messages' : 'No conversations yet'}
+              </div>
+              <p className="mt-1 text-[12px] text-[var(--text-muted)]">
+                New Instagram direct messages will appear here automatically.
+              </p>
             </div>
           ) : (
-            <div className="flex flex-col h-full">
-              {/* Conversation Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
-                <div className="flex items-center gap-3">
-                  <ProviderGlyph provider={selectedConv.platform} className="h-5 w-5" />
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[15px] font-semibold text-[var(--text-primary)]">
-                        {selectedConv.senderName || `@${selectedConv.senderHandle}`}
+            allIgConvs.map((conv) => {
+              const name = getContactDisplayName(conv);
+              const isSelected = conv.id === selectedId;
+              const isUnread = !conv.isRead || conv.unreadCount > 0;
+              return (
+                <button
+                  key={conv.id}
+                  type="button"
+                  onClick={() => setSelectedId(conv.id)}
+                  className={cn(
+                    'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors',
+                    isSelected
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                      : 'hover:bg-[var(--bg-hover)]/60'
+                  )}
+                >
+                  <Avatar name={name} url={conv.senderAvatarUrl} seed={conv.id} size="md" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={cn(
+                          'truncate text-[13.5px]',
+                          isUnread ? 'font-semibold text-[var(--text-primary)]' : 'font-medium text-[var(--text-primary)]'
+                        )}
+                      >
+                        {name}
                       </span>
-                      <span className="text-[12.5px] text-[var(--text-muted)]">
-                        via @{selectedConv.accountUsername}
+                      <span className="shrink-0 text-[11px] text-[var(--text-muted)] tabular-nums">
+                        {formatRelativeTime(conv.latestMessageAt)}
                       </span>
-                      {selectedConv.processingStatus !== 'idle' && PROCESSING_STATUS_LABELS[selectedConv.processingStatus] && (
-                        <Badge tone={selectedConv.processingStatus === 'waiting_for_zernio' ? 'warning' : 'info'}>
-                          {PROCESSING_STATUS_LABELS[selectedConv.processingStatus]}
-                        </Badge>
-                      )}
-                      {selectedConv.lastResponseLatencyMs !== null && (
-                        <Badge tone="neutral">{selectedConv.lastResponseLatencyMs} ms</Badge>
-                      )}
                     </div>
-                    {selectedConv.recommendedNextAction && (
-                      <div className="text-[12px] text-[var(--accent)]">
-                        Next: {selectedConv.recommendedNextAction}
-                      </div>
-                    )}
+                    <div className="mt-0.5 flex items-center justify-between gap-2">
+                      <span
+                        className={cn(
+                          'truncate text-[12.5px]',
+                          isUnread ? 'text-[var(--text-primary)] font-medium' : 'text-[var(--text-muted)]'
+                        )}
+                      >
+                        {conv.latestMessageText || 'No messages yet'}
+                      </span>
+                      {isUnread && <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" />}
+                    </div>
                   </div>
-                </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </aside>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select
-                    value={selectedConv.relationshipStatus}
-                    onChange={(e) =>
-                      updateConvMut.mutate({
-                        id: selectedConv.id,
-                        patch: { relationshipStatus: e.target.value as RelationshipStatus },
-                      })
-                    }
-                  >
-                    {RELATIONSHIP_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </Select>
-
-                  <Button
-                    size="sm"
-                    variant={selectedConv.manualTakeover ? 'default' : 'secondary'}
-                    onClick={() =>
-                      updateConvMut.mutate({
-                        id: selectedConv.id,
-                        patch: { manualTakeover: !selectedConv.manualTakeover },
-                      })
-                    }
-                  >
-                    <UserCheck className="h-3.5 w-3.5" />
-                    {selectedConv.manualTakeover ? 'Manual Takeover On' : 'Take Over'}
-                  </Button>
-
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      updateConvMut.mutate({
-                        id: selectedConv.id,
-                        patch: { status: selectedConv.status === 'completed' ? 'open' : 'completed', unreadCount: 0 },
-                      })
-                    }
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {selectedConv.status === 'completed' ? 'Reopen' : 'Complete'}
-                  </Button>
-                </div>
-              </div>
-
-              {/* Persistent Memory Strip */}
-              {(selectedConv.memory.interestedServices.length > 0 || selectedConv.memory.demoRequested || selectedConv.postCaption) && (
-                <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35 px-5 py-2.5 text-[12px] text-[var(--text-secondary)] space-y-1">
-                  {selectedConv.postCaption && (
-                    <div>
-                      <strong className="text-[var(--text-primary)]">Original Post: </strong>
-                      {selectedConv.postCaption}
+      {/* Center Pane: Conversation Panel */}
+      <section className="flex min-w-0 flex-1 flex-col bg-[var(--bg-app)]">
+        {!selectedConv ? (
+          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] mb-3">
+              <InboxIcon className="h-5 w-5 text-[var(--text-muted)]" />
+            </div>
+            <div className="text-[15px] font-medium text-[var(--text-primary)]">Select a conversation</div>
+            <p className="mt-1 max-w-xs text-[12.5px] text-[var(--text-muted)]">
+              Choose an Instagram conversation on the left to read and reply to messages.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Clean Minimal Conversation Header */}
+            <header className="flex h-16 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-6">
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar
+                  name={getContactDisplayName(selectedConv)}
+                  url={selectedConv.senderAvatarUrl}
+                  seed={selectedConv.id}
+                  size="md"
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-[14.5px] font-semibold text-[var(--text-primary)]">
+                    {getContactDisplayName(selectedConv)}
+                  </div>
+                  {getContactHandle(selectedConv) && (
+                    <div className="truncate text-[12px] text-[var(--text-muted)]">
+                      {getContactHandle(selectedConv)}
                     </div>
                   )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <strong className="text-[var(--text-primary)]">Remembered:</strong>
-                    {selectedConv.memory.interestedServices.map((s) => (
-                      <Badge key={s} tone="info">{s}</Badge>
-                    ))}
-                    {selectedConv.memory.demoRequested && <Badge tone="success">Demo / Concept Requested</Badge>}
-                    {selectedConv.memory.language === 'si' && <Badge tone="neutral">Sinhala</Badge>}
-                  </div>
                 </div>
-              )}
-
-              {/* Message History */}
-              <div className="flex-1 space-y-3 overflow-y-auto p-5 max-h-[340px]">
-                {(msgsQ.data ?? []).map((m) => {
-                  const isOut = m.direction === 'outbound';
-                  return (
-                    <div key={m.id} className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
-                      <div
-                        className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-[13.5px] leading-relaxed ${
-                          isOut
-                            ? 'bg-[var(--accent)] text-white'
-                            : 'border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {m.bodyText}
-                      </div>
-                      <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                        <span>{isOut ? `@${selectedConv.accountUsername}` : `@${m.senderHandle}`}</span>
-                        {m.commentCategory && <span>· {m.commentCategory.replace(/_/g, ' ')}</span>}
-                        {m.deliveryStatus === 'failed' && (
-                          <span className="text-red-400">· Delivery failed</span>
-                        )}
-                        <span>· {formatRelativeTime(m.createdAt)}</span>
-                      </div>
-                    </div>
-                  );
-                })}
               </div>
 
-              {/* AI Reply Composer */}
-              <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/25 p-4 space-y-2.5">
-                {selectedConv.status === 'needs_attention' && (
-                  <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-300">
-                    <ShieldAlert className="h-4 w-4 shrink-0" />
-                    <span>This conversation requires your personal review before replying.</span>
+              <div className="relative flex items-center gap-1">
+                {selectedConv.senderProfileUrl && (
+                  <button
+                    type="button"
+                    title="Open Instagram profile"
+                    onClick={() => void getApi().window.openExternal(selectedConv.senderProfileUrl!)}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Conversation options"
+                  onClick={() => setShowHeaderMenu((v) => !v)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </button>
+
+                {showHeaderMenu && (
+                  <div className="absolute right-0 top-10 z-30 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 shadow-xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        setShowDetailsDrawer((v) => !v);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <User className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      {showDetailsDrawer ? 'Hide contact details' : 'Contact details'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateConvMut.mutate({
+                          id: selectedConv.id,
+                          patch: { isRead: false, unreadCount: Math.max(1, selectedConv.unreadCount) },
+                          toast: 'Marked as unread.',
+                        })
+                      }
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      Mark as unread
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateConvMut.mutate({
+                          id: selectedConv.id,
+                          patch: { autoReplyPaused: !selectedConv.autoReplyPaused },
+                          toast: selectedConv.autoReplyPaused ? 'AI auto-reply resumed.' : 'AI auto-reply paused for this contact.',
+                        })
+                      }
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      {selectedConv.autoReplyPaused ? 'Resume AI auto-reply' : 'Pause AI auto-reply'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateConvMut.mutate({
+                          id: selectedConv.id,
+                          patch: { archived: !selectedConv.archivedAt },
+                          toast: selectedConv.archivedAt ? 'Restored conversation.' : 'Conversation archived.',
+                        })
+                      }
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Archive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      {selectedConv.archivedAt ? 'Unarchive' : 'Archive'}
+                    </button>
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        setConfirmDeleteId(selectedConv.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] text-rose-400 hover:bg-rose-500/10"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete conversation
+                    </button>
                   </div>
                 )}
-                <Textarea
-                  rows={3}
-                  value={replyText}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  placeholder={`Reply as @${selectedConv.accountUsername} via Zernio...`}
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={regenMut.isPending}
-                    onClick={() => regenMut.mutate(selectedConv.id)}
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Prepare AI Draft
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="default"
-                    disabled={!replyText.trim() || sendMut.isPending}
-                    onClick={() => sendMut.mutate()}
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    Send via Zernio
-                  </Button>
-                </div>
               </div>
-            </div>
-          )}
-        </Card>
-      </div>
+            </header>
 
-      {/* Automation Settings Modal */}
-      <Modal
-        open={autoModalOpen}
-        onOpenChange={setAutoModalOpen}
-        title="Communication Modes & Automation Rules"
-        description="Configure Manual, AI Assisted, or Automatic Replies independently for Instagram and TikTok."
-      >
-        <div className="space-y-4">
-          {(prefsQ.data ?? []).map((p) => (
-            <div
-              key={p.platform}
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 p-4 space-y-3"
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <ProviderGlyph provider={p.platform} className="h-4 w-4" />
-                  <span className="text-[14px] font-semibold capitalize">
-                    {p.platform} ({p.platform === 'instagram' ? '@janidudevstudio' : '@janidu_dev'})
-                  </span>
+            {/* Messages Thread */}
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              {messagesQ.isLoading ? (
+                <div className="space-y-3">
+                  <div className="h-10 w-60 rounded-2xl bg-[var(--bg-surface)] animate-pulse" />
+                  <div className="ml-auto h-12 w-72 rounded-2xl bg-[var(--bg-surface)] animate-pulse" />
                 </div>
-                <Select
-                  value={p.mode}
-                  onChange={(e) =>
-                    updatePrefMut.mutate({
-                      platform: p.platform,
-                      patch: { mode: e.target.value as CommunicationMode },
-                    })
-                  }
-                >
-                  <option value="manual">Manual (Retrieve only)</option>
-                  <option value="ai_assisted">AI Assisted (Draft for review)</option>
-                  <option value="auto_reply">Automatic Replies (Routine FAQs & compliments)</option>
-                </Select>
-              </div>
-              <div className="flex items-center justify-between text-[13px]">
-                <span>Auto-reply eligible public comments</span>
-                <Switch
-                  checked={p.autoReplyComments}
-                  onCheckedChange={(on) =>
-                    updatePrefMut.mutate({ platform: p.platform, patch: { autoReplyComments: on } })
-                  }
-                />
-              </div>
-              <div className="flex items-center justify-between text-[13px]">
-                <span>Auto-reply routine direct messages</span>
-                <Switch
-                  checked={p.autoReplyDms}
-                  onCheckedChange={(on) =>
-                    updatePrefMut.mutate({ platform: p.platform, patch: { autoReplyDms: on } })
-                  }
-                />
-              </div>
-              <div className="flex items-center justify-between text-[13px]">
-                <span>Require my approval for standard pricing</span>
-                <Switch
-                  checked={p.requireApprovalForPricing}
-                  onCheckedChange={(on) =>
-                    updatePrefMut.mutate({
-                      platform: p.platform,
-                      patch: { requireApprovalForPricing: on },
-                    })
-                  }
-                />
-              </div>
-              {p.pausedReason && (
-                <div className="text-[12px] text-amber-400">{p.pausedReason}</div>
+              ) : messages.length === 0 ? (
+                <div className="flex h-full items-center justify-center text-[13px] text-[var(--text-muted)]">
+                  No messages in this conversation yet.
+                </div>
+              ) : (
+                <div className="mx-auto flex max-w-3xl flex-col">
+                  {messages.map((m, idx) => {
+                    const prev = idx > 0 ? messages[idx - 1] : null;
+                    const next = idx < messages.length - 1 ? messages[idx + 1] : null;
+                    const isOut = m.direction === 'outbound';
+                    const dateLabel = getDateSeparatorLabel(m.createdAt);
+                    const prevDateLabel = prev ? getDateSeparatorLabel(prev.createdAt) : null;
+                    const showDateSep = dateLabel && dateLabel !== prevDateLabel;
+
+                    const sameAsPrev =
+                      Boolean(prev) &&
+                      !showDateSep &&
+                      prev!.direction === m.direction &&
+                      Math.abs(Date.parse(m.createdAt) - Date.parse(prev!.createdAt)) < 5 * 60_000;
+                    const sameAsNext =
+                      Boolean(next) &&
+                      getDateSeparatorLabel(next!.createdAt) === dateLabel &&
+                      next!.direction === m.direction &&
+                      Math.abs(Date.parse(next!.createdAt) - Date.parse(m.createdAt)) < 5 * 60_000;
+
+                    const showTimestamp = !sameAsNext || m.deliveryStatus === 'failed' || m.id === latestOutboundId;
+                    const isComment = selectedConv.kind === 'comment_thread' && !isOut;
+
+                    return (
+                      <div key={m.id} className={cn(sameAsPrev ? 'mt-1' : 'mt-4')}>
+                        {showDateSep && (
+                          <div className="my-4 flex justify-center">
+                            <span className="text-[11.5px] font-medium text-[var(--text-muted)]">{dateLabel}</span>
+                          </div>
+                        )}
+
+                        <div className={cn('group flex flex-col', isOut ? 'items-end' : 'items-start')}>
+                          <div className="flex items-end gap-2 max-w-[72%]">
+                            <div
+                              className={cn(
+                                'whitespace-pre-wrap break-words px-4 py-2.5 text-[13.5px] leading-[1.45]',
+                                isOut
+                                  ? 'rounded-2xl rounded-br-md bg-[#2563eb] text-white'
+                                  : 'rounded-2xl rounded-bl-md bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)]/70',
+                                m.deliveryStatus === 'failed' && 'opacity-80 ring-1 ring-rose-500/50'
+                              )}
+                            >
+                              {m.bodyText}
+                            </div>
+
+                            {isComment && m.externalMessageId && (
+                              <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                                <button
+                                  type="button"
+                                  title="Hide comment"
+                                  onClick={() => hideCommentMut.mutate(m.externalMessageId)}
+                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                >
+                                  <EyeOff className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Delete comment"
+                                  onClick={() => deleteCommentMut.mutate(m.externalMessageId)}
+                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Subtle Timestamp & Unobtrusive Delivery Status */}
+                          {showTimestamp && (
+                            <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-[var(--text-muted)]">
+                              <span>{formatMessageClock(m.createdAt)}</span>
+                              {isOut && m.deliveryStatus === 'sending' && <span>· Sending…</span>}
+                              {isOut && (m.deliveryStatus === 'accepted' || m.deliveryStatus === 'sent') && m.id === latestOutboundId && (
+                                <Check className="h-3 w-3 text-[var(--text-muted)]" aria-label="Accepted" />
+                              )}
+                              {isOut && m.deliveryStatus === 'delivered' && m.id === latestOutboundId && (
+                                <CheckCheck className="h-3 w-3 text-[var(--text-muted)]" aria-label="Delivered" />
+                              )}
+                              {isOut && m.deliveryStatus === 'seen' && m.id === latestOutboundId && (
+                                <CheckCheck className="h-3 w-3 text-sky-400" aria-label="Seen" />
+                              )}
+                            </div>
+                          )}
+
+                          {/* Actionable Failure State + Safe Retry */}
+                          {isOut && m.deliveryStatus === 'failed' && (
+                            <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11.5px] text-rose-300 max-w-[72%]">
+                              <span className="truncate">{m.errorMessage || 'Message failed to send.'}</span>
+                              <button
+                                type="button"
+                                disabled={sendMut.isPending}
+                                onClick={() => sendMut.mutate({ replyText: m.bodyText, retryMessageId: m.id })}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-500/20 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/30"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                Retry
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div ref={messagesEndRef} />
+                </div>
               )}
             </div>
-          ))}
-        </div>
+
+            {/* Clean Anchored Message Composer */}
+            <div className="shrink-0 px-6 pb-5 pt-2">
+              <div className="mx-auto max-w-3xl space-y-2">
+                {!canReply && dmEligibilityQ.data?.reason && (
+                  <div className="text-[12px] text-amber-300/90 px-1">
+                    {dmEligibilityQ.data.reason}
+                  </div>
+                )}
+
+                <div
+                  className={cn(
+                    'rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 transition-colors focus-within:border-[var(--accent)]/70',
+                    !canReply && 'opacity-60'
+                  )}
+                >
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    disabled={!canReply || sendMut.isPending}
+                    value={replyText}
+                    onChange={(e) => {
+                      setReplyText(e.target.value);
+                      setUserEditedReply(true);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (canReply && replyText.trim() && !sendMut.isPending) {
+                          sendMut.mutate(undefined);
+                        }
+                      }
+                    }}
+                    placeholder={canReply ? 'Write a message...' : 'Waiting for contact to message again...'}
+                    className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+
+                  <div className="mt-2 flex items-center justify-between">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        title="Draft reply with AI"
+                        disabled={!canReply || draftMut.isPending}
+                        onClick={() => draftMut.mutate(selectedConv.id)}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-40"
+                      >
+                        <Sparkles className={cn('h-4 w-4', draftMut.isPending && 'animate-pulse text-[var(--accent)]')} />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      aria-label="Send message"
+                      disabled={!canReply || !replyText.trim() || sendMut.isPending}
+                      onClick={() => sendMut.mutate(undefined)}
+                      className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#2563eb] text-white hover:bg-[#1d4ed8] transition-colors disabled:opacity-35 disabled:hover:bg-[#2563eb]"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Optional Progressive-Disclosure Contact Details Drawer */}
+      {selectedConv && showDetailsDrawer && (
+        <aside className="flex w-[280px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-card)]/40 p-5 space-y-5 overflow-y-auto">
+          <div className="flex items-center justify-between">
+            <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">Contact details</span>
+            <button
+              type="button"
+              onClick={() => setShowDetailsDrawer(false)}
+              className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-col items-center text-center space-y-2">
+            <Avatar
+              name={getContactDisplayName(selectedConv)}
+              url={selectedConv.senderAvatarUrl}
+              seed={selectedConv.id}
+              size="md"
+            />
+            <div>
+              <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+                {getContactDisplayName(selectedConv)}
+              </div>
+              {getContactHandle(selectedConv) && (
+                <div className="text-[12px] text-[var(--text-muted)]">{getContactHandle(selectedConv)}</div>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4 text-[12.5px]">
+            <div className="space-y-1">
+              <label className="text-[11.5px] text-[var(--text-muted)]">Relationship stage</label>
+              <select
+                value={selectedConv.relationshipStatus}
+                onChange={(e) =>
+                  updateConvMut.mutate({
+                    id: selectedConv.id,
+                    patch: { relationshipStatus: e.target.value as typeof selectedConv.relationshipStatus },
+                    toast: 'Updated relationship stage.',
+                  })
+                }
+                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[12.5px] text-[var(--text-primary)]"
+              >
+                <option value="new">New</option>
+                <option value="general">General</option>
+                <option value="potential_client">Potential client</option>
+                <option value="interested">Interested</option>
+                <option value="demo_requested">Demo requested</option>
+                <option value="client">Client</option>
+                <option value="do_not_contact">Do not contact</option>
+              </select>
+            </div>
+
+            {selectedConv.memory?.businessType && (
+              <div>
+                <div className="text-[11.5px] text-[var(--text-muted)]">Business</div>
+                <div className="text-[var(--text-primary)]">{selectedConv.memory.businessType}</div>
+              </div>
+            )}
+
+            {selectedConv.memory?.websiteRequirements?.length > 0 && (
+              <div>
+                <div className="text-[11.5px] text-[var(--text-muted)]">Requirements</div>
+                <div className="text-[var(--text-secondary)]">
+                  {selectedConv.memory.websiteRequirements.join(', ')}
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
+
+      {/* Optional Comment-to-DM Rules & Mentions Modal */}
+      <Modal
+        open={showToolsModal}
+        onOpenChange={(open) => setShowToolsModal(open)}
+        title="Instagram Comment Rules & Mentions"
+        wide
+      >
+        <InstagramInboxToolsPanel />
       </Modal>
 
-      {/* JaniduDev Business Knowledge Base Modal */}
+      {/* Delete Confirmation Modal */}
       <Modal
-        open={kbModalOpen}
-        onOpenChange={setKbModalOpen}
-        title="Business Knowledge Base (JaniduDev)"
-        description="Agents use this verified business information to answer enquiries accurately without inventing prices or commitments."
+        open={Boolean(confirmDeleteId)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteId(null);
+        }}
+        title="Delete conversation"
       >
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-[12.5px] font-medium">Business name</label>
-              <Input value={kbName} onChange={(e) => setKbName(e.target.value)} />
-            </div>
-            <div>
-              <label className="mb-1 block text-[12.5px] font-medium">Portfolio URL</label>
-              <Input value={kbPortfolio} onChange={(e) => setKbPortfolio(e.target.value)} />
-            </div>
-            <div>
-              <label className="mb-1 block text-[12.5px] font-medium">Contact email</label>
-              <Input value={kbEmail} onChange={(e) => setKbEmail(e.target.value)} />
-            </div>
-          </div>
-          <div>
-            <label className="mb-1 block text-[12.5px] font-medium">Services offered (one per line)</label>
-            <Textarea rows={4} value={kbServicesText} onChange={(e) => setKbServicesText(e.target.value)} />
-          </div>
-          <div>
-            <label className="mb-1 block text-[12.5px] font-medium">Available offers (one per line)</label>
-            <Textarea rows={2} value={kbOffersText} onChange={(e) => setKbOffersText(e.target.value)} />
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[12.5px] font-medium">Payment terms</label>
-              <Input value={kbPaymentTerms} onChange={(e) => setKbPaymentTerms(e.target.value)} />
-            </div>
-            <div>
-              <label className="mb-1 block text-[12.5px] font-medium">Business hours</label>
-              <Input value={kbHours} onChange={(e) => setKbHours(e.target.value)} />
-            </div>
-          </div>
-          <div>
-            <label className="mb-1 block text-[12.5px] font-medium">Brand communication tone</label>
-            <Input value={kbTone} onChange={(e) => setKbTone(e.target.value)} />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setKbModalOpen(false)}>Cancel</Button>
-            <Button variant="default" disabled={saveKbMut.isPending} onClick={() => saveKbMut.mutate()}>
-              Save Knowledge Base
+        <div className="space-y-4">
+          <p className="text-[13px] text-[var(--text-secondary)]">
+            Remove this conversation from SocialScout? Messages on Instagram itself are not affected.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteId(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={deleteConvMut.isPending}
+              onClick={() => confirmDeleteId && deleteConvMut.mutate(confirmDeleteId)}
+            >
+              Delete
             </Button>
           </div>
         </div>
       </Modal>
-    </PageContainer>
+    </div>
   );
 }

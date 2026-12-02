@@ -14,8 +14,9 @@ import { ZernioApiError, ZernioClient } from './zernio-client';
 
 const ZERNIO_SECRET_REF = 'integration:zernio:api_key';
 const ZERNIO_META_KEY = 'zernio_integration';
+// Instagram has migrated to Meta's official Instagram API with Unified Login.
+// Zernio continues to power TikTok and other non-Instagram platforms.
 const SUPPORTED_SYNC_PLATFORMS = new Set<SocialPlatform>([
-  'instagram',
   'tiktok',
   'facebook',
   'linkedin',
@@ -171,6 +172,21 @@ export class ZernioService {
         acc.profilePictureUrl ??
         (target?.profilePictureUrl?.startsWith('data:image/') ? target.profilePictureUrl : null);
 
+      const resolvedLane =
+        acc.integrationLane && acc.integrationLane !== 'unknown'
+          ? acc.integrationLane
+          : acc.healthDetails?.integrationLane === 'business' || acc.healthDetails?.integrationLane === 'developer'
+            ? acc.healthDetails.integrationLane
+            : 'unknown';
+
+      const accountMetadataJson = JSON.stringify({
+        isBusinessAccount: acc.isBusinessAccount ?? null,
+        instagramScopedId: acc.instagramScopedId ?? null,
+        tiktokCommentAuthorId: acc.tiktokCommentAuthorId ?? null,
+        messagingRestriction: acc.messagingRestriction ?? acc.healthDetails?.messagingRestriction ?? null,
+        inboundActivity: acc.healthDetails?.inboundActivity ?? null,
+      });
+
       if (target) {
         await this.db
           .update(socialAccounts)
@@ -185,6 +201,11 @@ export class ZernioService {
             healthDetailsJson: acc.healthDetails ? JSON.stringify(acc.healthDetails) : null,
             connectionType: 'zernio_managed',
             grantedPermissionsJson: JSON.stringify(acc.grantedPermissions),
+            accountType: acc.accountType ?? 'unknown',
+            integrationLane: resolvedLane,
+            platformUserId: acc.platformUserId ?? null,
+            profileUrl: acc.profileUrl ?? null,
+            accountMetadataJson,
             status: mappedStatus,
             lastVerifiedAt: nowIso,
             authExpiresAt: acc.tokenExpiresAt,
@@ -210,6 +231,11 @@ export class ZernioService {
           healthDetailsJson: acc.healthDetails ? JSON.stringify(acc.healthDetails) : null,
           connectionType: 'zernio_managed',
           grantedPermissionsJson: JSON.stringify(acc.grantedPermissions),
+          accountType: acc.accountType ?? 'unknown',
+          integrationLane: resolvedLane,
+          platformUserId: acc.platformUserId ?? null,
+          profileUrl: acc.profileUrl ?? null,
+          accountMetadataJson,
           status: mappedStatus,
           lastVerifiedAt: nowIso,
           authExpiresAt: acc.tokenExpiresAt,
@@ -325,6 +351,11 @@ export class ZernioService {
     profileId?: string;
     reconnectAccountId?: string;
   }): Promise<{ authUrl: string; profileId: string }> {
+    if (input.platform.trim().toLowerCase() === 'instagram') {
+      throw new Error(
+        'Instagram has migrated from Zernio to Meta’s official Instagram API with Unified Login. Use Connect Instagram (Meta) in Social Accounts settings.'
+      );
+    }
     const apiKey = await this.secrets.getSecret(ZERNIO_SECRET_REF);
     if (!apiKey || !apiKey.trim()) {
       throw new Error('Connect your Zernio API key first before adding social accounts.');

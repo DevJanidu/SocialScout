@@ -106,6 +106,12 @@ function RouterView() {
   );
 }
 
+function isStaleChunkError(message: string): boolean {
+  return /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk|Unable to preload CSS/i.test(
+    message
+  );
+}
+
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean; message: string }
@@ -119,19 +125,56 @@ class ErrorBoundary extends React.Component<
     return { hasError: true, message: error.message };
   }
 
+  componentDidCatch(error: Error) {
+    if (isStaleChunkError(error.message)) {
+      try {
+        const lastReload = Number(sessionStorage.getItem('ss_chunk_reload_at') || '0');
+        if (!Number.isFinite(lastReload) || Date.now() - lastReload > 10_000) {
+          sessionStorage.setItem('ss_chunk_reload_at', String(Date.now()));
+          window.location.reload();
+        }
+      } catch {
+        window.location.reload();
+      }
+    }
+  }
+
   render() {
     if (this.state.hasError) {
+      const staleChunk = isStaleChunkError(this.state.message);
       return (
         <div className="flex h-screen items-center justify-center bg-[var(--bg-canvas)] p-6 text-[14px] text-[var(--text-primary)]">
           <div className="max-w-md rounded-2xl border border-[var(--danger)]/30 bg-[var(--bg-surface)] p-6">
-            <h2 className="text-[18px] font-semibold text-[var(--danger)]">Something went wrong</h2>
-            <p className="mt-2 text-[13.5px] text-[var(--text-secondary)]">{this.state.message}</p>
-            <button
-              className="mt-5 rounded-lg bg-[var(--accent)] px-4 py-2 text-[14px] font-medium text-white cursor-pointer"
-              onClick={() => this.setState({ hasError: false, message: '' })}
-            >
-              Reload view
-            </button>
+            <h2 className="text-[18px] font-semibold text-[var(--danger)]">
+              {staleChunk ? 'App updated — reload required' : 'Something went wrong'}
+            </h2>
+            <p className="mt-2 text-[13.5px] text-[var(--text-secondary)] break-words">
+              {staleChunk
+                ? 'A newer SocialScout build is ready on disk. Reload the window to load the latest interface.'
+                : this.state.message}
+            </p>
+            <div className="mt-5 flex items-center gap-2">
+              <button
+                className="rounded-lg bg-[var(--accent)] px-4 py-2 text-[14px] font-medium text-white cursor-pointer"
+                onClick={() => {
+                  if (staleChunk) {
+                    window.location.reload();
+                  } else {
+                    this.setState({ hasError: false, message: '' });
+                  }
+                }}
+              >
+                {staleChunk ? 'Reload app' : 'Reload view'}
+              </button>
+              {!staleChunk && (
+                <button
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 text-[14px] font-medium text-[var(--text-primary)] cursor-pointer"
+                  onClick={() => window.location.reload()}
+                >
+                  Full reload
+                </button>
+              )}
+            </div>
           </div>
         </div>
       );

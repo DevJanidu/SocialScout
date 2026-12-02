@@ -1286,6 +1286,420 @@ export async function createDatabase(
         );
       }
 
+      if (!applied.has('0011_unified_inbox_reliability_and_management')) {
+        const stmts = [
+          // Rich account capability & platform identity metadata (TikTok business vs personal, IG scoped ID, etc.)
+          `ALTER TABLE social_accounts ADD COLUMN IF NOT EXISTS account_type TEXT`,
+          `ALTER TABLE social_accounts ADD COLUMN IF NOT EXISTS integration_lane TEXT`,
+          `ALTER TABLE social_accounts ADD COLUMN IF NOT EXISTS platform_user_id TEXT`,
+          `ALTER TABLE social_accounts ADD COLUMN IF NOT EXISTS profile_url TEXT`,
+          `ALTER TABLE social_accounts ADD COLUMN IF NOT EXISTS account_metadata_json TEXT NOT NULL DEFAULT '{}'`,
+          // Unified Inbox identity, independent read/answer states, archive, pause auto-reply, and links
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS sender_username TEXT`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS sender_profile_url TEXT`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS conversation_url TEXT`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS is_read BOOLEAN NOT NULL DEFAULT FALSE`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS read_at TEXT`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS answer_state TEXT NOT NULL DEFAULT 'awaiting_ai'`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS archived_at TEXT`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS auto_reply_paused BOOLEAN NOT NULL DEFAULT FALSE`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS last_inbound_at TEXT`,
+          `ALTER TABLE inbox_conversations ADD COLUMN IF NOT EXISTS last_outbound_at TEXT`,
+          // Message-level nested comment & sender identity metadata
+          `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS parent_comment_id TEXT`,
+          `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS sender_id TEXT`,
+          `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS sender_avatar_url TEXT`,
+          // Minimal deletion & duplicate-prevention checkpoint table (prevents locally deleted threads from reappearing)
+          `CREATE TABLE IF NOT EXISTS inbox_deleted_conversations (
+            platform TEXT NOT NULL,
+            external_conversation_id TEXT NOT NULL,
+            sender_id TEXT,
+            deleted_at TEXT NOT NULL,
+            last_deleted_message_at TEXT,
+            ignore_future_messages BOOLEAN NOT NULL DEFAULT FALSE,
+            PRIMARY KEY (platform, external_conversation_id)
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_inbox_conv_archived ON inbox_conversations(archived_at, latest_message_at DESC)`,
+          `CREATE INDEX IF NOT EXISTS idx_inbox_conv_answer_state ON inbox_conversations(answer_state, is_read)`,
+          // Backfill is_read & answer_state safely from existing data
+          `UPDATE inbox_conversations SET is_read = (unread_count = 0) WHERE read_at IS NULL`,
+          `UPDATE inbox_conversations SET answer_state = CASE
+             WHEN status = 'spam' OR do_not_contact = TRUE THEN 'no_reply_needed'
+             WHEN status = 'needs_attention' THEN 'needs_attention'
+             WHEN processing_status = 'reply_sent' THEN 'reply_sent'
+             WHEN processing_status = 'waiting_for_zernio' THEN 'reply_queued'
+             WHEN processing_status = 'preparing_response' THEN 'ai_processing'
+             ELSE 'awaiting_ai'
+           END`,
+          // Clear fabricated/malformed handles so sync or display never shows "@_", "@contact", or "@commenter"
+          `UPDATE inbox_conversations SET sender_handle = '', sender_username = NULL
+           WHERE trim(sender_handle) IN ('_', '__', '-', '.', 'contact', 'commenter', 'unknown', 'user')`,
+          // Remove em-dashes from default knowledge base text if unmodified
+          `UPDATE business_knowledge_base
+           SET communication_tone = replace(communication_tone, ' — ', ', ')
+           WHERE communication_tone LIKE '% — %'`,
+        ];
+        for (const stmt of stmts) {
+          await client.query(stmt);
+        }
+        await client.query(
+          'INSERT INTO _schema_migrations (id, applied_at) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          ['0011_unified_inbox_reliability_and_management', now]
+        );
+      }
+
+      if (!applied.has('0012_post_qualification_and_browser_reliability')) {
+        const stmts = [
+          // Persistent browser channel + verification challenge pause/resume state
+          `ALTER TABLE browser_connections ADD COLUMN IF NOT EXISTS browser_channel TEXT`,
+          `ALTER TABLE browser_connections ADD COLUMN IF NOT EXISTS verification_state TEXT NOT NULL DEFAULT 'ok'`,
+          `ALTER TABLE browser_connections ADD COLUMN IF NOT EXISTS verification_reason TEXT`,
+          `ALTER TABLE browser_connections ADD COLUMN IF NOT EXISTS paused_at TEXT`,
+          `ALTER TABLE browser_connections ADD COLUMN IF NOT EXISTS last_url TEXT`,
+
+          // Social profile live verification & availability classification
+          `ALTER TABLE social_profiles ADD COLUMN IF NOT EXISTS profile_availability TEXT NOT NULL DEFAULT 'unverified'`,
+          `ALTER TABLE social_profiles ADD COLUMN IF NOT EXISTS profile_verified_at TEXT`,
+          `ALTER TABLE social_profiles ADD COLUMN IF NOT EXISTS profile_verification_detail TEXT`,
+
+          // Enriched social posts table for real post research & AI analysis
+          `ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS post_type TEXT NOT NULL DEFAULT 'post'`,
+          `ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS thumbnail_url TEXT`,
+          `ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS ai_analysis_summary TEXT`,
+          `ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE`,
+          `ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS content_context TEXT`,
+          `ALTER TABLE social_posts ADD COLUMN IF NOT EXISTS verified_at TEXT`,
+          `CREATE INDEX IF NOT EXISTS idx_social_posts_profile_published ON social_posts(social_profile_id, published_at DESC)`,
+
+          // Honest engagement queue workflow states, post metadata & confirmation provenance
+          `ALTER TABLE engagement_queue_items ADD COLUMN IF NOT EXISTS workflow_state TEXT NOT NULL DEFAULT 'ready_for_assisted'`,
+          `ALTER TABLE engagement_queue_items ADD COLUMN IF NOT EXISTS ai_analysis_summary TEXT`,
+          `ALTER TABLE engagement_queue_items ADD COLUMN IF NOT EXISTS post_thumbnail_url TEXT`,
+          `ALTER TABLE engagement_queue_items ADD COLUMN IF NOT EXISTS post_published_at TEXT`,
+          `ALTER TABLE engagement_queue_items ADD COLUMN IF NOT EXISTS post_type TEXT`,
+          `ALTER TABLE engagement_queue_items ADD COLUMN IF NOT EXISTS verified_handle TEXT`,
+          `ALTER TABLE engagement_queue_items ADD COLUMN IF NOT EXISTS confirmation_source TEXT`,
+          `ALTER TABLE engagement_queue_items ADD COLUMN IF NOT EXISTS error_message TEXT`,
+          `CREATE INDEX IF NOT EXISTS idx_eqi_workflow_state ON engagement_queue_items(platform, workflow_state, created_at DESC)`,
+
+          // Repair historical mis-confirmed profile_review items so they NEVER inflate Confirmed Interactions
+          `UPDATE engagement_queue_items
+           SET status = 'reviewed',
+               workflow_state = 'profile_review_required',
+               confirmation_source = 'review_only'
+           WHERE action_type = 'profile_review' AND status = 'confirmed'`,
+
+          // Backfill workflow_state accurately for existing queue items
+          `UPDATE engagement_queue_items
+           SET workflow_state = CASE
+             WHEN status = 'confirmed' AND action_type IN ('like','comment','outreach') THEN 'confirmed'
+             WHEN status = 'skipped' THEN 'skipped'
+             WHEN status = 'failed' THEN 'failed'
+             WHEN action_type = 'profile_review' THEN 'profile_review_required'
+             WHEN action_type = 'comment' AND suggested_text IS NOT NULL AND trim(suggested_text) <> '' THEN 'comment_prepared'
+             WHEN action_type = 'like' THEN 'like_opportunity'
+             ELSE 'ready_for_assisted'
+           END,
+           confirmation_source = CASE
+             WHEN status = 'confirmed' AND action_type IN ('like','comment','outreach') THEN COALESCE(confirmation_source, 'user_confirmed')
+             WHEN status = 'reviewed' OR action_type = 'profile_review' THEN COALESCE(confirmation_source, 'review_only')
+             ELSE confirmation_source
+           END`,
+
+          // Non-destructively flag generic TikTok "Make Your Day" and video-title records as rejected
+          `UPDATE businesses
+           SET verification_status = 'rejected', updated_at = $1
+           WHERE lower(trim(name)) IN ('make your day', 'tiktok - make your day', 'tiktok', 'instagram', 'page not found', 'sorry, this page isn''t available.')
+              OR name ~* '\\m(mastering the|disrespectful .* experience|how to |tutorial|pov:|get ready with me|day in the life)\\M'`,
+
+          `UPDATE leads l
+           SET stage = 'archived',
+               crm_stage = 'not_interested',
+               rejection_reason = COALESCE(NULLIF(l.rejection_reason, ''), 'Invalid generic platform title or video title (reconciled during post-qualification hygiene pass).'),
+               updated_at = $1
+           FROM businesses b
+           WHERE l.business_id = b.id
+             AND b.verification_status = 'rejected'
+             AND l.stage <> 'archived'`,
+
+          `UPDATE business_relationships br
+           SET stage = 'not_interested',
+               stage_reason = 'Reconciled: invalid platform or video title instead of verified business identity.',
+               updated_at = $1
+           FROM businesses b
+           WHERE br.business_id = b.id
+             AND b.verification_status = 'rejected'
+             AND br.stage = 'qualified'
+             AND br.confirmed_likes_count = 0
+             AND br.confirmed_comments_count = 0
+             AND br.outreach_attempts_count = 0`,
+
+          `UPDATE engagement_queue_items eq
+           SET status = 'skipped',
+               workflow_state = 'skipped',
+               error_message = 'Skipped automatically: invalid generic platform or video title.',
+               updated_at = $1
+           FROM businesses b
+           WHERE eq.business_id = b.id
+             AND b.verification_status = 'rejected'
+             AND eq.status IN ('prepared', 'pending')`,
+
+          // Recover enabled AI connections that were stuck offline solely due to a transient request timeout
+          `UPDATE ai_connections
+           SET status = 'ready', updated_at = $1
+           WHERE enabled = TRUE
+             AND auth_state = 'authenticated'
+             AND status = 'offline'
+             AND last_error ILIKE '%timed out%'`,
+          `UPDATE provider_health ph
+           SET status = 'ready', consecutive_failures = 0, circuit_state = 'closed', retry_after_at = NULL, updated_at = $1
+           FROM ai_connections ac
+           WHERE ph.connection_id = ac.id
+             AND ac.enabled = TRUE
+             AND ac.auth_state = 'authenticated'
+             AND ac.status = 'ready'
+             AND ph.status = 'offline'`,
+        ];
+
+        for (const stmt of stmts) {
+          if (stmt.includes('$1')) {
+            await client.query(stmt, [now]);
+          } else {
+            await client.query(stmt);
+          }
+        }
+        await client.query(
+          'INSERT INTO _schema_migrations (id, applied_at) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          ['0012_post_qualification_and_browser_reliability', now]
+        );
+      }
+
+      if (!applied.has('0013_meta_instagram_unified_login')) {
+        const stmts = [
+          // Short-lived, single-use OAuth state tied to signed-in user & workspace
+          `CREATE TABLE IF NOT EXISTS meta_oauth_states (
+            state TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            redirect_uri TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT,
+            created_at TEXT NOT NULL
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_oauth_states_expires ON meta_oauth_states(expires_at)`,
+
+          // Encrypted server-side Meta Instagram Unified Login connections (Business Integration System User Token)
+          `CREATE TABLE IF NOT EXISTS meta_instagram_connections (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            meta_business_id TEXT NOT NULL,
+            meta_business_name TEXT,
+            instagram_account_id TEXT NOT NULL,
+            username TEXT,
+            display_name TEXT,
+            profile_picture_url TEXT,
+            account_type TEXT NOT NULL DEFAULT 'business',
+            token_group_id TEXT NOT NULL,
+            encrypted_access_token TEXT NOT NULL,
+            granted_permissions_json TEXT NOT NULL DEFAULT '[]',
+            missing_permissions_json TEXT NOT NULL DEFAULT '[]',
+            webhook_subscribed BOOLEAN NOT NULL DEFAULT FALSE,
+            status TEXT NOT NULL DEFAULT 'connected',
+            last_error TEXT,
+            paused_reason TEXT,
+            last_verified_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )`,
+          `CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_ig_workspace_account ON meta_instagram_connections(workspace_id, instagram_account_id)`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_ig_account_id ON meta_instagram_connections(instagram_account_id)`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_ig_token_group ON meta_instagram_connections(token_group_id)`,
+
+          // Temporary multi-account selection buffer when user authorizes >1 Instagram professional account
+          `CREATE TABLE IF NOT EXISTS meta_pending_account_selections (
+            selection_id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            token_group_id TEXT NOT NULL,
+            encrypted_access_token TEXT NOT NULL,
+            accounts_json TEXT NOT NULL DEFAULT '[]',
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          )`,
+
+          // Write idempotency & timeout reconciliation ledger for Meta Graph API writes (publish, comment reply, DM)
+          `CREATE TABLE IF NOT EXISTS meta_write_reconciliation (
+            idempotency_key TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            instagram_account_id TEXT NOT NULL,
+            operation_type TEXT NOT NULL,
+            target_id TEXT,
+            payload_hash TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'submitted',
+            external_id TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_write_rec_account ON meta_write_reconciliation(workspace_id, instagram_account_id, created_at DESC)`,
+
+          // Deduplication ledger for Meta Instagram webhooks (prevents replay duplicates)
+          `CREATE TABLE IF NOT EXISTS meta_webhook_events (
+            event_id TEXT PRIMARY KEY,
+            workspace_id TEXT,
+            instagram_account_id TEXT,
+            event_type TEXT NOT NULL,
+            processed_at TEXT NOT NULL
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_webhook_events_processed ON meta_webhook_events(processed_at DESC)`,
+
+          // Safe cutover of existing Zernio Instagram accounts -> "Reconnect with Meta" (TikTok untouched!)
+          `UPDATE social_accounts
+           SET status = 'expired',
+               connection_health = 'reconnection_required',
+               health_details_json = json_build_object(
+                 'providerCutoverRequired', true,
+                 'legacyProvider', 'zernio',
+                 'needsReconnect', true,
+                 'issues', json_build_array('Instagram has migrated to Meta Unified Login. Reconnect with Meta to authorize your account.')
+               )::text,
+               updated_at = $1
+           WHERE platform = 'instagram' AND external_provider = 'zernio'`,
+
+          // Pause legacy Instagram pending replies so Meta reconnect NEVER silently replays old Zernio replies (TikTok untouched!)
+          `UPDATE inbox_pending_replies
+           SET status = 'paused_for_review',
+               last_error = 'Paused during Instagram migration from Zernio to Meta Unified Login. Review before sending.',
+               updated_at = $1
+           WHERE platform = 'instagram' AND status = 'pending'`,
+
+          // Pause scheduled jobs strictly targeting Instagram only (never touch TikTok or system jobs!)
+          `UPDATE scheduled_jobs
+           SET enabled = FALSE,
+               updated_at = $1
+           WHERE enabled = TRUE
+             AND (lower(job_type) LIKE '%instagram%' OR (payload_json ILIKE '%"platform":"instagram"%' AND payload_json NOT ILIKE '%tiktok%'))`,
+
+          // Clear legacy Instagram Playwright browser connection status cleanly (TikTok browser connection preserved)
+          `UPDATE browser_connections
+           SET status = 'not_connected',
+               verification_state = 'ok',
+               verification_reason = 'Instagram uses Meta official API for connected account actions and manual browser opening for drafts.',
+               paused_at = NULL,
+               updated_at = $1
+           WHERE platform = 'instagram'`,
+        ];
+
+        for (const stmt of stmts) {
+          if (stmt.includes('$1')) {
+            await client.query(stmt, [now]);
+          } else {
+            await client.query(stmt);
+          }
+        }
+        await client.query(
+          'INSERT INTO _schema_migrations (id, applied_at) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          ['0013_meta_instagram_unified_login', now]
+        );
+      }
+
+      if (!applied.has('0014_meta_instagram_full_features')) {
+        const stmts = [
+          // 1. Publishing & Scheduling (local scheduler calls Meta when due; tracks container & reconciliation state)
+          `CREATE TABLE IF NOT EXISTS meta_scheduled_posts (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            instagram_account_id TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            caption TEXT,
+            media_urls_json TEXT NOT NULL DEFAULT '[]',
+            scheduled_for TEXT,
+            status TEXT NOT NULL DEFAULT 'scheduled',
+            idempotency_key TEXT NOT NULL UNIQUE,
+            container_id TEXT,
+            published_media_id TEXT,
+            permalink TEXT,
+            error_message TEXT,
+            published_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_sched_posts_due ON meta_scheduled_posts(workspace_id, status, scheduled_for)`,
+
+          // 3. Mentions (@mentions on media/comments)
+          `CREATE TABLE IF NOT EXISTS meta_instagram_mentions (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            instagram_account_id TEXT NOT NULL,
+            mention_type TEXT NOT NULL DEFAULT 'media',
+            external_media_id TEXT NOT NULL DEFAULT '',
+            external_comment_id TEXT NOT NULL DEFAULT '',
+            author_username TEXT,
+            text TEXT,
+            permalink TEXT,
+            mentioned_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          )`,
+          `CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_ig_mentions_dedupe
+           ON meta_instagram_mentions(workspace_id, instagram_account_id, external_media_id, external_comment_id)`,
+
+          // 4. Comment-to-DM Rules & Single-Private-Reply Ledger
+          `CREATE TABLE IF NOT EXISTS meta_comment_dm_rules (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            instagram_account_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            media_id TEXT,
+            keyword TEXT NOT NULL,
+            match_mode TEXT NOT NULL DEFAULT 'contains',
+            reply_message TEXT NOT NULL,
+            enabled BOOLEAN NOT NULL DEFAULT TRUE,
+            triggered_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_comment_dm_rules_acc ON meta_comment_dm_rules(workspace_id, instagram_account_id, enabled)`,
+
+          `CREATE TABLE IF NOT EXISTS meta_private_reply_ledger (
+            comment_id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            instagram_account_id TEXT NOT NULL,
+            rule_id TEXT REFERENCES meta_comment_dm_rules(id) ON DELETE SET NULL,
+            recipient_igsid TEXT,
+            message_id TEXT,
+            reply_text TEXT NOT NULL,
+            recipient_replied BOOLEAN NOT NULL DEFAULT FALSE,
+            recipient_replied_at TEXT,
+            status TEXT NOT NULL DEFAULT 'sent',
+            error_message TEXT,
+            sent_at TEXT NOT NULL
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_priv_reply_recipient ON meta_private_reply_ledger(workspace_id, instagram_account_id, recipient_igsid)`,
+
+          // 7. Hashtag Search Rolling 7-Day 30-Unique-Hashtag Quota Tracker
+          `CREATE TABLE IF NOT EXISTS meta_hashtag_usage (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            instagram_account_id TEXT NOT NULL,
+            hashtag_normalized TEXT NOT NULL,
+            hashtag_id TEXT,
+            first_queried_at TEXT NOT NULL,
+            last_queried_at TEXT NOT NULL,
+            query_count INTEGER NOT NULL DEFAULT 1
+          )`,
+          `CREATE UNIQUE INDEX IF NOT EXISTS uq_meta_hashtag_usage_acc ON meta_hashtag_usage(workspace_id, instagram_account_id, hashtag_normalized)`,
+          `CREATE INDEX IF NOT EXISTS idx_meta_hashtag_usage_window ON meta_hashtag_usage(workspace_id, instagram_account_id, first_queried_at DESC)`,
+        ];
+
+        for (const stmt of stmts) {
+          await client.query(stmt);
+        }
+        await client.query(
+          'INSERT INTO _schema_migrations (id, applied_at) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          ['0014_meta_instagram_full_features', now]
+        );
+      }
+
       await client.query('COMMIT');
       lastConnectedAt = now;
     } catch (err) {

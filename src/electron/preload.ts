@@ -153,6 +153,41 @@ const bridge: AgentOSBridge = {
     startOAuth: (input) => ipcRenderer.invoke(IPC_CHANNELS.ZERNIO_START_OAUTH, input),
     disconnect: () => ipcRenderer.invoke(IPC_CHANNELS.ZERNIO_DISCONNECT),
   },
+  metaInstagram: {
+    getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_GET_STATUS),
+    getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_GET_SETTINGS),
+    saveSettings: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_SAVE_SETTINGS, input),
+    generateWebhookVerifyToken: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_GENERATE_VERIFY_TOKEN),
+    copyWebhookVerifyToken: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_COPY_VERIFY_TOKEN),
+    testLocalServer: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_TEST_LOCAL_SERVER),
+    testPublicCallback: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_TEST_PUBLIC_CALLBACK),
+    resubscribeWebhooks: (instagramAccountId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.META_IG_RESUBSCRIBE_WEBHOOKS, instagramAccountId),
+    inspectUpstream: (instagramAccountId) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_INSPECT_UPSTREAM, instagramAccountId),
+    startOAuth: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_START_OAUTH),
+    completeAccountSelection: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_SELECT_ACCOUNT, input),
+    verifyConnection: (instagramAccountId) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_VERIFY, instagramAccountId),
+    disconnectAccount: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_DISCONNECT, input),
+    getInsights: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_GET_INSIGHTS, input),
+    getFeatureAvailability: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_FEATURES_STATUS),
+    listScheduledPosts: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_POSTS_LIST),
+    createOrSchedulePost: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_POSTS_CREATE, input),
+    executeScheduledPost: (id) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_POSTS_EXECUTE, id),
+    cancelScheduledPost: (id) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_POSTS_CANCEL, id),
+    setCommentHidden: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_COMMENT_HIDE, input),
+    deleteComment: (commentId) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_COMMENT_DELETE, commentId),
+    listMentions: (refresh) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_MENTIONS_LIST, refresh),
+    listCommentDmRules: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_RULES_LIST),
+    createCommentDmRule: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_RULES_CREATE, input),
+    toggleCommentDmRule: (id, enabled) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_RULES_TOGGLE, id, enabled),
+    deleteCommentDmRule: (id) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_RULES_DELETE, id),
+    checkDmEligibility: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_DM_ELIGIBILITY, input),
+    getFullAnalytics: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_FULL_ANALYTICS, input),
+    lookupBusinessDiscovery: (username) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_BIZ_DISCOVERY, username),
+    saveBusinessDiscoveryToLead: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_BIZ_DISCOVERY_SAVE, input),
+    getHashtagQuota: () => ipcRenderer.invoke(IPC_CHANNELS.META_IG_HASHTAG_QUOTA),
+    searchHashtag: (input) => ipcRenderer.invoke(IPC_CHANNELS.META_IG_HASHTAG_SEARCH, input),
+  },
   socialLeads: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.SOCIAL_LEADS_LIST),
     detail: (businessId) => ipcRenderer.invoke(IPC_CHANNELS.SOCIAL_LEAD_DETAIL, businessId),
@@ -166,6 +201,8 @@ const bridge: AgentOSBridge = {
     listBatches: (limit) => ipcRenderer.invoke(IPC_CHANNELS.WORK_HISTORY_LIST, limit),
     getSessionDetail: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.WORK_HISTORY_DETAIL, sessionId),
     exportBatch: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORK_HISTORY_EXPORT, input),
+    deleteSession: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.WORK_HISTORY_DELETE_SESSION, sessionId),
+    clearAll: () => ipcRenderer.invoke(IPC_CHANNELS.WORK_HISTORY_CLEAR_ALL),
   },
   inbox: {
     getOverview: () => ipcRenderer.invoke(IPC_CHANNELS.INBOX_OVERVIEW),
@@ -173,6 +210,8 @@ const bridge: AgentOSBridge = {
     getMessages: (conversationId) => ipcRenderer.invoke(IPC_CHANNELS.INBOX_GET_MESSAGES, conversationId),
     sendReply: (input) => ipcRenderer.invoke(IPC_CHANNELS.INBOX_SEND_REPLY, input),
     updateConversation: (id, patch) => ipcRenderer.invoke(IPC_CHANNELS.INBOX_UPDATE_CONV, id, patch),
+    deleteConversation: (id, options) => ipcRenderer.invoke(IPC_CHANNELS.INBOX_DELETE_CONV, id, options),
+    refreshIdentity: (conversationId) => ipcRenderer.invoke(IPC_CHANNELS.INBOX_REFRESH_IDENTITY, conversationId),
     regenerateDraft: (conversationId) => ipcRenderer.invoke(IPC_CHANNELS.INBOX_REGENERATE_DRAFT, conversationId),
     syncFromZernio: () => ipcRenderer.invoke(IPC_CHANNELS.INBOX_SYNC_ZERNIO),
     getPreferences: () => ipcRenderer.invoke(IPC_CHANNELS.INBOX_GET_PREFS),
@@ -180,6 +219,15 @@ const bridge: AgentOSBridge = {
     setMonitoring: (enabled) => ipcRenderer.invoke(IPC_CHANNELS.INBOX_SET_MONITORING, enabled),
     getKnowledgeBase: () => ipcRenderer.invoke(IPC_CHANNELS.INBOX_GET_KB),
     updateKnowledgeBase: (patch) => ipcRenderer.invoke(IPC_CHANNELS.INBOX_UPDATE_KB, patch),
+    onEvent: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: Parameters<typeof callback>[0]) => {
+        callback(payload);
+      };
+      ipcRenderer.on(IPC_CHANNELS.INBOX_EVENT, listener);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.INBOX_EVENT, listener);
+      };
+    },
   },
   browserConnections: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CONN_LIST),
@@ -187,16 +235,22 @@ const bridge: AgentOSBridge = {
     verify: (platform) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CONN_VERIFY, platform),
     openAssistedUrl: (platform, url) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CONN_OPEN_URL, platform, url),
     disconnect: (platform) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CONN_DISCONNECT, platform),
+    detectBrowsers: () => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CONN_DETECT),
+    openForVerification: (platform) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CONN_OPEN_VERIFY, platform),
+    verifyAndResume: (platform) => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CONN_VERIFY_RESUME, platform),
   },
   relationships: {
     listQueue: (filter) => ipcRenderer.invoke(IPC_CHANNELS.REL_QUEUE_LIST, filter),
-    confirmQueueItem: (id, editedText) => ipcRenderer.invoke(IPC_CHANNELS.REL_QUEUE_CONFIRM, id, editedText),
+    confirmQueueItem: (id, editedText, confirmationSource) =>
+      ipcRenderer.invoke(IPC_CHANNELS.REL_QUEUE_CONFIRM, id, editedText, confirmationSource),
     skipQueueItem: (id) => ipcRenderer.invoke(IPC_CHANNELS.REL_QUEUE_SKIP, id),
     prepareOutreach: (input) => ipcRenderer.invoke(IPC_CHANNELS.REL_PREPARE_OUTREACH, input),
     list: (stage) => ipcRenderer.invoke(IPC_CHANNELS.REL_LIST, stage),
     updateStage: (businessId, stage, reason) => ipcRenderer.invoke(IPC_CHANNELS.REL_UPDATE_STAGE, businessId, stage, reason),
     recordSignal: (businessId, signalType) => ipcRenderer.invoke(IPC_CHANNELS.REL_RECORD_SIGNAL, businessId, signalType),
     backfillQueue: (limit) => ipcRenderer.invoke(IPC_CHANNELS.REL_BACKFILL_QUEUE, limit),
+    researchBusiness: (input) => ipcRenderer.invoke(IPC_CHANNELS.REL_RESEARCH_BUSINESS, input),
+    regenerateComment: (id) => ipcRenderer.invoke(IPC_CHANNELS.REL_REGENERATE_COMMENT, id),
   },
   dataManagement: {
     getOverview: () => ipcRenderer.invoke(IPC_CHANNELS.DATA_GET_OVERVIEW),

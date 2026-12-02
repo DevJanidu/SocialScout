@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Globe, LogIn, RefreshCw, ShieldCheck, Unlink } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, Globe, LogIn, RefreshCw, ShieldCheck, Unlink } from 'lucide-react';
 import type { BrowserPlatform } from '@core/social/browser-connection-service';
 import { getApi } from '@renderer/lib/api';
 import { useUIStore } from '@renderer/stores/ui-store';
@@ -56,7 +56,30 @@ export function BrowserConnectionsPanel() {
     },
   });
 
-  const rows = connsQ.data ?? [];
+  const openVerifyMut = useMutation({
+    mutationFn: (platform: BrowserPlatform) => getApi().browserConnections.openForVerification(platform),
+    onSuccess: (_res, platform) => {
+      pushToast(
+        'info',
+        `Opened ${platform === 'tiktok' ? 'TikTok' : 'Instagram'} browser window. Complete verification manually, then click Verify & Resume.`
+      );
+    },
+    onError: (err) => pushToast('error', String(err)),
+  });
+
+  const verifyResumeMut = useMutation({
+    mutationFn: (platform: BrowserPlatform) => getApi().browserConnections.verifyAndResume(platform),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['browser-connections'] });
+      void qc.invalidateQueries({ queryKey: ['relationship-queue'] });
+      pushToast(res.resumed ? 'success' : 'info', res.message);
+    },
+    onError: (err) => pushToast('error', String(err)),
+  });
+
+  // Instagram Playwright automation has been removed (Instagram uses Meta Official API + manual browser opening).
+  // Keep TikTok browser session intact.
+  const rows = (connsQ.data ?? []).filter((c) => c.platform === 'tiktok');
 
   return (
     <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 space-y-4">
@@ -107,7 +130,39 @@ export function BrowserConnectionsPanel() {
                 </Badge>
               </div>
 
-              {conn.lastError && (
+              {conn.verificationState === 'verification_required' && (
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 space-y-2">
+                  <div className="flex items-start gap-1.5 text-[12px] text-amber-300">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      {conn.platform === 'tiktok' ? 'TikTok verification required.' : 'Instagram verification required.'}{' '}
+                      {conn.verificationReason ?? ''}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="default"
+                      disabled={openVerifyMut.isPending}
+                      onClick={() => openVerifyMut.mutate(conn.platform)}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open Browser to Verify
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={verifyResumeMut.isPending}
+                      onClick={() => verifyResumeMut.mutate(conn.platform)}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Verify & Resume
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {conn.lastError && conn.verificationState !== 'verification_required' && (
                 <div className="text-[12px] text-amber-400">{conn.lastError}</div>
               )}
 

@@ -510,12 +510,19 @@ export class WorkSessionService {
     return this.accumulatedSeconds + (this.activeSince ? Math.floor((Date.now() - this.activeSince) / 1000) : 0);
   }
 
-  private async persist(extra: { completedAt?: string | null; pausedAt?: string | null; breakEndsAt?: string | null; endedAt?: string | null } = {}): Promise<void> {
+  private async persist(extra: {
+    completedAt?: string | null;
+    pausedAt?: string | null;
+    breakEndsAt?: string | null;
+    endedAt?: string | null;
+    statusMessageOverride?: string | null;
+  } = {}): Promise<void> {
     if (!this.sessionId) return;
     const message =
-      this.currentStage && this.status === 'running'
+      extra.statusMessageOverride ??
+      (this.currentStage && this.status === 'running'
         ? STAGE_RUNNING_MESSAGE[this.currentStage]
-        : (STATUS_MESSAGES[this.status] ?? this.status);
+        : (STATUS_MESSAGES[this.status] ?? this.status));
     await this.pool.query(
       `UPDATE daily_work_sessions SET status=$2, status_message=$3, current_stage=$4, current_agent=$5, current_task=$6,
          elapsed_seconds=$7, planned_workload_json=$8, completed_workload_json=$9, stage_progress_json=$10,
@@ -1805,78 +1812,121 @@ export class WorkSessionService {
     let likesPrepared = 0;
     let commentsPrepared = 0;
     let profileReviewsPrepared = 0;
+    let relevantPostsIdentified = 0;
+    let profilesVerified = 0;
+    let profilesUnavailable = 0;
+    let awaitingVerification = 0;
 
     if (this.deps.relationships && this.sessionId && totalQual > 0) {
       const qualRows = await this.deps.dbCtx.pool.query<{ business_id: string; platform: string }>(
         `SELECT DISTINCT business_id, platform
          FROM session_business_items
-         WHERE session_id = $1 AND qualification_outcome = 'qualified'
+         WHERE session_id = $1 AND discovery_status = 'qualified'
          LIMIT 80`,
         [this.sessionId]
       );
 
-      for (const row of qualRows.rows) {
-        await this.gate();
-        const plat = row.platform === 'tiktok' ? 'tiktok' : 'instagram';
-        const res = await this.deps.relationships.prepareEngagementForBusiness({
-          businessId: row.business_id,
-          platform: plat,
-          sessionId: this.sessionId,
-        });
-        likesPrepared += res.likesPrepared;
-        commentsPrepared += res.commentsPrepared;
-        profileReviewsPrepared += res.profileReviewsPrepared;
-        if (plat === 'instagram') {
-          this.instagram.engagementDraftsPrepared += res.likesPrepared + res.commentsPrepared + res.profileReviewsPrepared;
-        } else {
-          this.tiktok.engagementDraftsPrepared += res.likesPrepared + res.commentsPrepared + res.profileReviewsPrepared;
+      const igBizIds = qualRows.rows.filter((r) => r.platform !== 'tiktok').map((r) => r.business_id);
+      const ttBizIds = qualRows.rows.filter((r) => r.platform === 'tiktok').map((r) => r.business_id);
+
+      const runLane = async (plat: 'instagram' | 'tiktok', bizIds: string[]) => {
+        for (const businessId of bizIds) {
+          await this.gate();
+          const res = await this.deps.relationships!.prepareEngagementForBusiness({
+            businessId,
+            platform: plat,
+            sessionId: this.sessionId,
+          });
+          likesPrepared += res.likesPrepared;
+          commentsPrepared += res.commentsPrepared;
+          profileReviewsPrepared += res.profileReviewsPrepared;
+          relevantPostsIdentified += res.postsIdentified;
+          profilesVerified += res.profilesVerified;
+          profilesUnavailable += res.profilesUnavailable;
+          awaitingVerification += res.awaitingVerification;
+          const preparedForBiz = res.likesPrepared + res.commentsPrepared;
+          if (plat === 'instagram') {
+            this.instagram.engagementDraftsPrepared += preparedForBiz;
+            if (res.availability === 'verification_challenge') {
+              this.instagram.currentAgentStatus = 'Verification Required';
+              break;
+            }
+          } else {
+            this.tiktok.engagementDraftsPrepared += preparedForBiz;
+            if (res.availability === 'verification_challenge') {
+              this.tiktok.currentAgentStatus = 'Verification Required';
+              break;
+            }
+          }
         }
-      }
-      this.counters.engagementDraftsPrepared = likesPrepared + commentsPrepared + profileReviewsPrepared;
+      };
+
+      // Run Instagram and TikTok post-qualification research in parallel and independently
+      await Promise.all([runLane('instagram', igBizIds), runLane('tiktok', ttBizIds)]);
+      this.counters.engagementDraftsPrepared = likesPrepared + commentsPrepared;
     }
 
-    const totalPrepared = likesPrepared + commentsPrepared + profileReviewsPrepared;
+    const totalActionDrafts = likesPrepared + commentsPrepared;
+    const totalQueueItems = totalActionDrafts + profileReviewsPrepared;
 
     await this.runTask(
       {
         key: 'engagement:prepare',
         taskType: 'engagement.research',
         agentType: 'engagement_assistant',
-        label: 'Prepare genuine engagement drafts & assisted profile reviews',
+        label: 'Verify profiles, research recent posts & prepare contextual engagement drafts',
         stage: 'engagement',
         priority: 40,
       },
       async () => ({
         result: {
           qualifiedBusinesses: totalQual,
+          profilesVerified,
+          profilesUnavailable,
+          relevantPostsIdentified,
           likesPrepared,
           commentsPrepared,
           profileReviewsPrepared,
-          draftsPrepared: totalPrepared,
+          awaitingVerification,
+          draftsPrepared: totalActionDrafts,
         },
         recordsProcessed: totalQual,
-        resultsProduced: totalPrepared,
-        status: totalPrepared > 0 ? ('completed' as const) : ('skipped' as const),
+        resultsProduced: totalQueueItems,
+        status: totalQueueItems > 0 ? ('completed' as const) : ('skipped' as const),
         zeroReason:
-          totalPrepared > 0
+          totalQueueItems > 0
             ? undefined
-            : totalQual === 0
-              ? 'No qualified Instagram or TikTok businesses available for engagement.'
-              : 'No new engagement items were needed (existing queue items already prepared).',
+            : awaitingVerification > 0
+              ? 'Paused awaiting manual platform verification in the browser.'
+              : totalQual === 0
+                ? 'No qualified Instagram or TikTok businesses available for engagement.'
+                : 'No new engagement items were needed (profiles unavailable or already queued).',
       })
     );
 
+    const detailParts: string[] = [];
+    if (relevantPostsIdentified > 0) detailParts.push(`${relevantPostsIdentified} recent post(s) researched`);
+    if (likesPrepared > 0) detailParts.push(`${likesPrepared} like opportunity(ies)`);
+    if (commentsPrepared > 0) detailParts.push(`${commentsPrepared} AI comment draft(s)`);
+    if (profileReviewsPrepared > 0) detailParts.push(`${profileReviewsPrepared} assisted profile review(s)`);
+    if (awaitingVerification > 0) detailParts.push(`${awaitingVerification} awaiting browser verification`);
+    if (profilesUnavailable > 0) detailParts.push(`${profilesUnavailable} unavailable profile(s) excluded`);
+
     this.setStage('engagement', {
-      status: totalPrepared > 0 ? 'done' : 'skipped',
+      status: totalQueueItems > 0 || awaitingVerification > 0 ? 'done' : 'skipped',
       detail:
-        totalPrepared > 0
-          ? `Prepared ${likesPrepared} likes, ${commentsPrepared} comments, and ${profileReviewsPrepared} assisted profile reviews`
+        detailParts.length > 0
+          ? detailParts.join(' · ')
           : totalQual === 0
             ? 'No qualified leads yet'
             : `${totalQual} qualified profile(s) already queued in Engagement`,
     });
-    this.instagram.currentAgentStatus = 'Completed';
-    this.tiktok.currentAgentStatus = 'Completed';
+    if (this.instagram.currentAgentStatus !== 'Verification Required') {
+      this.instagram.currentAgentStatus = 'Completed';
+    }
+    if (this.tiktok.currentAgentStatus !== 'Verification Required') {
+      this.tiktok.currentAgentStatus = 'Completed';
+    }
     await this.persist();
   }
 
@@ -1894,8 +1944,9 @@ export class WorkSessionService {
     await this.persist();
     this.currentAgent = 'analytics';
     await this.setAgentStatus('analytics', 'running');
+    let report: DailyReportRecord | null = null;
     try {
-      await this.generateReport(partial);
+      report = await this.generateReport(partial);
     } finally {
       await this.setAgentStatus('analytics', 'idle');
     }
@@ -1906,7 +1957,15 @@ export class WorkSessionService {
     this.currentAgent = null;
     this.currentTask = null;
     this.endedAt = nowIso();
-    await this.persist({ completedAt: this.endedAt, endedAt: this.endedAt });
+    const breakdown = (report?.report?.completionBreakdown ?? null) as {
+      completionState?: string;
+      statusMessage?: string;
+    } | null;
+    await this.persist({
+      completedAt: this.endedAt,
+      endedAt: this.endedAt,
+      statusMessageOverride: breakdown?.statusMessage ?? null,
+    });
   }
 
   private async generateReport(partial: boolean): Promise<DailyReportRecord> {
@@ -1916,23 +1975,90 @@ export class WorkSessionService {
        FROM ai_usage WHERE created_at >= $1`,
       [startedAt]
     );
-    const failedTasks = await this.pool.query<{ cnt: string }>(
-      `SELECT count(*)::text cnt FROM task_queue WHERE session_id=$1 AND status IN ('failed','cancelled','skipped')`,
+    const failedTasksRes = await this.pool.query<{ cnt: string }>(
+      `SELECT count(*)::text cnt FROM task_queue WHERE session_id = $1 AND status IN ('failed','cancelled','skipped')`,
       [this.sessionId]
     );
-    const confirmed = await this.pool.query<{ cnt: string }>(
-      `SELECT count(*)::text cnt FROM engagement_history WHERE executed_at >= $1 AND outcome IN ('completed','confirmed','published')`,
+    const confirmedRes = await this.pool.query<{ cnt: string }>(
+      `SELECT count(*)::text cnt FROM engagement_queue_items
+       WHERE confirmed_at >= $1 AND status = 'confirmed' AND action_type IN ('like','comment','outreach')`,
       [startedAt]
     );
+    const queueBreakdownRes = await this.pool.query<{
+      posts_identified: string;
+      drafts_prepared: string;
+      profile_reviews: string;
+      awaiting_verification: string;
+      failed_items: string;
+    }>(
+      `SELECT
+         (SELECT count(*)::text FROM social_posts WHERE verified_at >= $1) AS posts_identified,
+         count(*) FILTER (WHERE action_type IN ('like','comment','outreach') AND status = 'prepared')::text AS drafts_prepared,
+         count(*) FILTER (WHERE action_type = 'profile_review' AND status = 'prepared' AND workflow_state <> 'awaiting_verification')::text AS profile_reviews,
+         count(*) FILTER (WHERE workflow_state = 'awaiting_verification' AND status = 'prepared')::text AS awaiting_verification,
+         count(*) FILTER (WHERE status = 'failed' OR workflow_state = 'failed')::text AS failed_items
+       FROM engagement_queue_items
+       WHERE session_id = $2 OR created_at >= $1`,
+      [startedAt, this.sessionId]
+    );
+
+    const qb = queueBreakdownRes.rows[0];
+    const postsIdentified = Number(qb?.posts_identified ?? 0);
+    const draftsPrepared = Number(qb?.drafts_prepared ?? 0);
+    const profileReviewsRemaining = Number(qb?.profile_reviews ?? 0);
+    const awaitingVerificationCount = Number(qb?.awaiting_verification ?? 0);
+    const confirmedCount = Number(confirmedRes.rows[0]?.cnt ?? 0);
+    const failedTaskCount = Number(failedTasksRes.rows[0]?.cnt ?? 0) + Number(qb?.failed_items ?? 0);
+    const assistedActionsRemaining = draftsPrepared + profileReviewsRemaining;
+
+    const completionState: 'completed' | 'assisted_actions_remaining' | 'awaiting_verification' | 'completed_with_limitations' =
+      awaitingVerificationCount > 0
+        ? 'awaiting_verification'
+        : partial || failedTaskCount > 0
+          ? 'completed_with_limitations'
+          : assistedActionsRemaining > 0
+            ? 'assisted_actions_remaining'
+            : 'completed';
+
+    const statusNotes: string[] = [];
+    if (draftsPrepared > 0) statusNotes.push(`${draftsPrepared} assisted engagement draft(s) ready`);
+    if (profileReviewsRemaining > 0) statusNotes.push(`${profileReviewsRemaining} profile review(s) remaining`);
+    if (awaitingVerificationCount > 0) statusNotes.push(`${awaitingVerificationCount} task(s) awaiting browser verification`);
+    if (failedTaskCount > 0) statusNotes.push(`${failedTaskCount} failed or skipped task(s)`);
+
+    const completionStatusMessage =
+      completionState === 'awaiting_verification'
+        ? `Research completed with platform verification needed (${statusNotes.join(', ')}).`
+        : completionState === 'completed_with_limitations'
+          ? `Day completed with limitations (${statusNotes.length > 0 ? statusNotes.join(', ') : 'stopped early'}).`
+          : completionState === 'assisted_actions_remaining'
+            ? `Preparation completed: ${statusNotes.join(', ')}. Confirmed social interactions: ${confirmedCount}.`
+            : `Day completed cleanly. Confirmed social interactions: ${confirmedCount}.`;
+
+    const completionBreakdown = {
+      completionState,
+      statusMessage: completionStatusMessage,
+      discoveryCompleted: this.counters.businessesDiscovered > 0,
+      qualificationCompleted: this.counters.qualifiedLeads > 0,
+      engagementPreparationCompleted: draftsPrepared > 0 || profileReviewsRemaining > 0 || postsIdentified > 0,
+      relevantPostsIdentified: postsIdentified,
+      engagementDraftsPrepared: draftsPrepared,
+      profileReviewsRemaining,
+      assistedActionsRemaining,
+      awaitingVerificationCount,
+      confirmedInteractionsCount: confirmedCount,
+      failedTasks: failedTaskCount,
+    };
 
     const dateKey = this.batchDateKey ?? formatLocalBatchMeta(new Date(), 'Asia/Colombo').batchDateKey;
     const durationSeconds = this.elapsedNow();
     const ig = this.instagram;
     const tt = this.tiktok;
     const summaryText =
-      `${partial ? 'Partial day' : 'Daily'} social-first summary: ` +
-      `Instagram: ${ig.profilesDiscovered} discovered, ${ig.businessesQualified}/${ig.dailyTarget} qualified, ${ig.websiteInvestigationsCompleted} websites investigated. ` +
-      `TikTok: ${tt.profilesDiscovered} discovered, ${tt.businessesQualified}/${tt.dailyTarget} qualified, ${tt.websiteInvestigationsCompleted} websites investigated.`;
+      `${partial ? 'Partial day' : 'Daily'} summary (${completionState.replace(/_/g, ' ')}): ` +
+      `Instagram: ${ig.profilesDiscovered} discovered, ${ig.businessesQualified}/${ig.dailyTarget} qualified, ${ig.websiteInvestigationsCompleted} websites audited. ` +
+      `TikTok: ${tt.profilesDiscovered} discovered, ${tt.businessesQualified}/${tt.dailyTarget} qualified, ${tt.websiteInvestigationsCompleted} websites audited. ` +
+      `Engagement prep: ${postsIdentified} recent post(s), ${draftsPrepared} draft(s), ${profileReviewsRemaining} profile review(s), ${awaitingVerificationCount} awaiting verification, ${confirmedCount} confirmed interaction(s).`;
 
     const report: DailyReportRecord = {
       id: crypto.randomUUID(),
@@ -1944,19 +2070,27 @@ export class WorkSessionService {
       businessesWithoutWebsite: this.counters.businessesWithoutWebsite,
       businessesWithOpportunity: this.counters.businessesWithOpportunity,
       websitesAudited: this.counters.websitesAudited,
-      relevantPostsIdentified: 0,
-      engagementDraftsPrepared: 0,
-      confirmedEngagementActions: Number(confirmed.rows[0]?.cnt ?? 0),
-      failedOrSkippedTasks: Number(failedTasks.rows[0]?.cnt ?? 0),
+      relevantPostsIdentified: postsIdentified,
+      engagementDraftsPrepared: draftsPrepared,
+      confirmedEngagementActions: confirmedCount,
+      failedOrSkippedTasks: failedTaskCount,
       aiRequests: Number(usage.rows[0]?.requests ?? 0),
       aiTokens: Number(usage.rows[0]?.tokens ?? 0),
       providerErrors: Number(usage.rows[0]?.errors ?? 0),
       sessionDurationSeconds: durationSeconds,
-      remainingOpportunities: this.counters.qualifiedLeads,
+      remainingOpportunities: assistedActionsRemaining + awaitingVerificationCount,
       summaryText,
       instagramMetrics: ig,
       tiktokMetrics: tt,
-      report: { partial, instagram: ig, tiktok: tt, counters: this.counters, stages: this.stages, campaign: this.campaign },
+      report: {
+        partial,
+        completionBreakdown,
+        instagram: ig,
+        tiktok: tt,
+        counters: this.counters,
+        stages: this.stages,
+        campaign: this.campaign,
+      },
       generatedAt: nowIso(),
     };
 

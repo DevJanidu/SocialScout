@@ -113,9 +113,15 @@ function isLikelyNationalChain(name: string, websites: string[]): boolean {
   return false;
 }
 
-const INVALID_PLATFORM_TITLES = new Set([
+export const INVALID_PLATFORM_TITLES = new Set([
   'tiktok',
+  'tiktok - make your day',
+  'make your day',
   'instagram',
+  'page not found',
+  "sorry, this page isn't available.",
+  "sorry, this page isn't available",
+  "couldn't find this account",
   'log in',
   'login',
   'sign up',
@@ -134,15 +140,15 @@ const INVALID_PLATFORM_TITLES = new Set([
   'videos',
 ]);
 
-const NON_BUSINESS_TITLE_REGEX =
-  /\b(how to|tips for|managing |guide to|tutorial|routine|pov:|day in the life|grwm|get ready with me|why your|top \d+|best \d+|ways to|secret to|things you|before and after|watch this|subscribe|follow me)\b/i;
+export const NON_BUSINESS_TITLE_REGEX =
+  /\b(how to|tips for|managing |mastering the|guide to|tutorial|technique|routine|pov:|day in the life|grwm|get ready with me|why your|top \d+|best \d+|ways to|secret to|things you|before and after|watch this|subscribe|follow me|disrespectful\b|worst experience|experience in\b|storytime|my review of|honest review|reaction to)\b/i;
 
 export function sanitizeBusinessName(raw: string): string | null {
   if (!raw || typeof raw !== 'string') return null;
   let cleaned = raw
     .replace(/\(@[^)]+\).*$/i, '')
-    .replace(/\s*[|•·–—]\s*(Instagram|TikTok|photos and videos|Make Your Day).*$/i, '')
-    .replace(/^\s*(Instagram|TikTok)\s*[-:|•·]\s*/i, '')
+    .replace(/\s*[|•·–—-]\s*(Instagram|TikTok|photos and videos|Make Your Day).*$/i, '')
+    .replace(/^\s*(Instagram|TikTok)\s*[-:|•·–—]\s*/i, '')
     .split(/\s*[|•·]\s*/)[0]
     .replace(/\s+[-–—]\s+(best|top|premium|leading|official|book|luxury|award|#1)\b.*$/i, '')
     .replace(/\s+/g, ' ')
@@ -151,7 +157,7 @@ export function sanitizeBusinessName(raw: string): string | null {
     cleaned = cleaned.split(/\s+[-–—]\s+/)[0].trim();
   }
   const norm = cleaned.toLowerCase();
-  if (!cleaned || cleaned.length < 2 || INVALID_PLATFORM_TITLES.has(norm)) {
+  if (!cleaned || cleaned.length < 2 || INVALID_PLATFORM_TITLES.has(norm) || NON_BUSINESS_TITLE_REGEX.test(cleaned)) {
     return null;
   }
   return cleaned.slice(0, 80);
@@ -178,8 +184,8 @@ export function validateAndNormalizeBusinessIdentity(input: {
 
   let candidateName = input.rawTitle
     .replace(/\(@[^)]+\).*$/i, '')
-    .replace(/\s*[|•·–—]\s*(Instagram|TikTok|photos and videos|Make Your Day).*$/i, '')
-    .replace(/^\s*(Instagram|TikTok)\s*[-:|•·]\s*/i, '')
+    .replace(/\s*[|•·–—-]\s*(Instagram|TikTok|photos and videos|Make Your Day).*$/i, '')
+    .replace(/^\s*(Instagram|TikTok)\s*[-:|•·–—]\s*/i, '')
     .split(/\s*[|•·]\s*/)[0]
     .trim();
 

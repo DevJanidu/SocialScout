@@ -1,5 +1,5 @@
 import { Suspense, lazy, useMemo, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Calendar,
@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Folder,
   Search,
+  Trash2,
 } from 'lucide-react';
 import type { BatchExportFilter, BatchExportFormat } from '@core/workflow/work-history-service';
 import { getApi } from '@renderer/lib/api';
@@ -22,6 +23,7 @@ import {
   Card,
   EmptyState,
   Input,
+  Modal,
   PageContainer,
   PageHeader,
   Select,
@@ -411,14 +413,53 @@ function BatchDetailView({
 }
 
 export function WorkHistoryPage() {
+  const qc = useQueryClient();
+  const { pushToast } = useUIStore();
   const [search, setSearch] = useState('');
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [historyView, setHistoryView] = useState<'batches' | 'reports'>('batches');
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
 
   const batchesQ = useQuery({
     queryKey: ['work-history-batches'],
     queryFn: () => getApi().workHistory.listBatches(90),
     refetchInterval: 8000,
+  });
+
+  const invalidateHistory = () => {
+    void qc.invalidateQueries({ queryKey: ['work-history-batches'] });
+    void qc.invalidateQueries({ queryKey: ['work-history-detail'] });
+    void qc.invalidateQueries({ queryKey: ['work-session'] });
+    void qc.invalidateQueries({ queryKey: ['daily-reports'] });
+    void qc.invalidateQueries({ queryKey: ['dashboard'] });
+  };
+
+  const deleteSessionMut = useMutation({
+    mutationFn: (sessionId: string) => getApi().workHistory.deleteSession(sessionId),
+    onSuccess: () => {
+      setConfirmDeleteSessionId(null);
+      if (selectedSessionId === confirmDeleteSessionId) {
+        setSelectedSessionId(null);
+      }
+      invalidateHistory();
+      pushToast('success', 'Work session deleted.');
+    },
+    onError: (err) => pushToast('error', err instanceof Error ? err.message : String(err)),
+  });
+
+  const clearAllMut = useMutation({
+    mutationFn: () => getApi().workHistory.clearAll(),
+    onSuccess: (res) => {
+      setConfirmClearAll(false);
+      setSelectedSessionId(null);
+      invalidateHistory();
+      pushToast(
+        'success',
+        `Cleared work history (${res.deletedSessions} session${res.deletedSessions === 1 ? '' : 's'}, ${res.deletedReports} report${res.deletedReports === 1 ? '' : 's'}).`
+      );
+    },
+    onError: (err) => pushToast('error', err instanceof Error ? err.message : String(err)),
   });
 
   const filteredGroups = useMemo(() => {
@@ -454,29 +495,41 @@ export function WorkHistoryPage() {
         title="Work History & Reports"
         subtitle="Browse saved daily work batches by date and review your plain-English daily reports."
         actions={
-          <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-            <button
-              type="button"
-              onClick={() => setHistoryView('batches')}
-              className={`rounded-md px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer ${
-                historyView === 'batches'
-                  ? 'bg-[var(--accent)] text-white'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Daily Batches
-            </button>
-            <button
-              type="button"
-              onClick={() => setHistoryView('reports')}
-              className={`rounded-md px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer ${
-                historyView === 'reports'
-                  ? 'bg-[var(--accent)] text-white'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Daily Reports
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+              <button
+                type="button"
+                onClick={() => setHistoryView('batches')}
+                className={`rounded-md px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                  historyView === 'batches'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Daily Batches
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryView('reports')}
+                className={`rounded-md px-3 py-1 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                  historyView === 'reports'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Daily Reports
+              </button>
+            </div>
+            {(batchesQ.data?.length ?? 0) > 0 && (
+              <Button
+                variant="dangerOutline"
+                size="sm"
+                onClick={() => setConfirmClearAll(true)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear History
+              </Button>
+            )}
           </div>
         }
       />
@@ -541,6 +594,17 @@ export function WorkHistoryPage() {
                           ) : (
                             <StatusDot tone={st.tone} />
                           )}
+                          <button
+                            type="button"
+                            title="Delete session"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteSessionId(s.id);
+                            }}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-400 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -597,6 +661,59 @@ export function WorkHistoryPage() {
       )}
         </>
       )}
+
+      <Modal
+        open={confirmClearAll}
+        onOpenChange={(open) => setConfirmClearAll(open)}
+        title="Delete all work history"
+      >
+        <div className="space-y-4">
+          <p className="text-[13px] text-[var(--text-secondary)]">
+            Permanently delete all saved daily work batches, session reports, task runs, and exported batch files?
+            Your connected Instagram account, Inbox conversations, and Potential Clients will be preserved.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setConfirmClearAll(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={clearAllMut.isPending}
+              onClick={() => clearAllMut.mutate()}
+            >
+              {clearAllMut.isPending ? 'Deleting...' : 'Delete All Work History'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(confirmDeleteSessionId)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteSessionId(null);
+        }}
+        title="Delete work session"
+      >
+        <div className="space-y-4">
+          <p className="text-[13px] text-[var(--text-secondary)]">
+            Permanently delete this work session and its daily report? Your Potential Clients and Inbox messages will not be affected.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setConfirmDeleteSessionId(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={deleteSessionMut.isPending}
+              onClick={() => confirmDeleteSessionId && deleteSessionMut.mutate(confirmDeleteSessionId)}
+            >
+              {deleteSessionMut.isPending ? 'Deleting...' : 'Delete Session'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </PageContainer>
   );
 }

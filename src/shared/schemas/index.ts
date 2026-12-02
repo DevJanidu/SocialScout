@@ -108,6 +108,8 @@ export const updateSettingsSchema = z.object({
   websiteAuditMaxLinks: z.number().int().min(1).max(50).optional(),
   websiteAuditTimeoutMs: z.number().int().min(3000).max(60000).optional(),
   browserHeadlessDefault: z.boolean().optional(),
+  browserPreference: z.enum(['auto', 'msedge', 'chrome', 'chromium', 'brave']).optional(),
+  braveExecutablePath: z.string().trim().max(500).nullable().optional(),
   internalApiEnabled: z.boolean().optional(),
   internalApiPort: z.number().int().min(1024).max(65535).optional(),
 });

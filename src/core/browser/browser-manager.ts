@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import type { AppLogger } from '../logging/logger';
+import type { SettingsService } from '../settings/settings-service';
+import type { BrowserPreferenceChannel, DetectedBrowserOptionDTO } from '../../shared/types';
 import { validateOutboundUrl } from '../security/url-guard';
 
 export interface BrowserSessionOptions {
@@ -23,38 +25,205 @@ export interface BrowserHealthStatus {
 }
 
 export interface ResolvedBrowserBinary {
-  channel: 'msedge' | 'chrome' | 'chromium';
+  channel: 'msedge' | 'chrome' | 'chromium' | 'brave';
+  playwrightChannel?: 'msedge' | 'chrome';
   executablePath: string | null;
   signedSystemBrowser: boolean;
+  displayName: string;
+  fallbackReason?: string;
+}
+
+function findFirstExisting(candidates: string[]): string | null {
+  for (const exe of candidates) {
+    if (exe && fs.existsSync(exe)) return exe;
+  }
+  return null;
+}
+
+function getWindowsBrowserCandidates(id: 'msedge' | 'chrome' | 'brave', customPath?: string | null): string[] {
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const localAppData = process.env.LOCALAPPDATA || '';
+  if (id === 'msedge') {
+    return [
+      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    ];
+  }
+  if (id === 'chrome') {
+    return [
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ...(localAppData ? [path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []),
+    ];
+  }
+  return [
+    ...(customPath?.trim() ? [customPath.trim()] : []),
+    path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    path.join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    ...(localAppData ? [path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe')] : []),
+  ];
 }
 
 /**
- * Resolves a stable, digitally signed system browser on Windows (Microsoft Edge -> Google Chrome)
- * so headless investigations never repeatedly launch unsigned Playwright `chrome-headless-shell.exe`
- * binaries from versioned temp/AppData paths that trigger Windows Firewall / Defender prompts.
+ * Inspects locally installed browsers supported by SocialScout without ever reading or
+ * modifying the user's personal browser profiles.
  */
-export function resolveTrustedBrowserBinary(): ResolvedBrowserBinary {
-  if (process.platform === 'win32') {
-    const edgeCandidates = [
-      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    ];
-    for (const exe of edgeCandidates) {
-      if (fs.existsSync(exe)) {
-        return { channel: 'msedge', executablePath: exe, signedSystemBrowser: true };
-      }
-    }
-    const chromeCandidates = [
-      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    ];
-    for (const exe of chromeCandidates) {
-      if (fs.existsSync(exe)) {
-        return { channel: 'chrome', executablePath: exe, signedSystemBrowser: true };
-      }
-    }
+export async function detectAvailableBrowsers(customBravePath?: string | null): Promise<DetectedBrowserOptionDTO[]> {
+  const isWin = process.platform === 'win32';
+  const edgePath = isWin ? findFirstExisting(getWindowsBrowserCandidates('msedge')) : null;
+  const chromePath = isWin ? findFirstExisting(getWindowsBrowserCandidates('chrome')) : null;
+  const bravePath = isWin
+    ? findFirstExisting(getWindowsBrowserCandidates('brave', customBravePath))
+    : customBravePath && fs.existsSync(customBravePath)
+      ? customBravePath
+      : null;
+
+  let chromiumPath: string | null = null;
+  try {
+    const { chromium } = await import('playwright');
+    const exe = chromium.executablePath();
+    if (exe && fs.existsSync(exe)) chromiumPath = exe;
+  } catch {
+    chromiumPath = null;
   }
-  return { channel: 'chromium', executablePath: null, signedSystemBrowser: false };
+
+  return [
+    {
+      id: 'msedge',
+      name: 'Microsoft Edge',
+      available: Boolean(edgePath),
+      executablePath: edgePath,
+      playwrightChannel: 'msedge',
+      officialSupport: true,
+      note: 'Officially supported Playwright channel on Windows. Recommended default using SocialScout isolated profiles.',
+    },
+    {
+      id: 'chrome',
+      name: 'Google Chrome',
+      available: Boolean(chromePath),
+      executablePath: chromePath,
+      playwrightChannel: 'chrome',
+      officialSupport: true,
+      note: 'Officially supported Playwright channel using SocialScout isolated profiles (never accesses your personal Chrome profile).',
+    },
+    {
+      id: 'chromium',
+      name: 'Playwright Chromium',
+      available: Boolean(chromiumPath),
+      executablePath: chromiumPath,
+      playwrightChannel: 'chromium',
+      officialSupport: true,
+      note: 'Bundled Playwright Chromium runtime with isolated SocialScout profiles.',
+    },
+    {
+      id: 'brave',
+      name: 'Brave Browser',
+      available: Boolean(bravePath),
+      executablePath: bravePath,
+      playwrightChannel: null,
+      officialSupport: false,
+      note: 'Optional Chromium-compatible browser for supported workflows. Uses isolated SocialScout profiles and does not prevent platform verification challenges.',
+    },
+  ];
+}
+
+/**
+ * Resolves a stable, digitally signed system browser on Windows (Microsoft Edge -> Google Chrome -> Playwright Chromium).
+ * Respects explicit user preference (Edge, Chrome, Playwright Chromium, or optional Brave) while
+ * falling back cleanly to officially supported Playwright channels if a requested binary is unavailable.
+ */
+export function resolveTrustedBrowserBinary(
+  preference: BrowserPreferenceChannel = 'auto',
+  customBravePath?: string | null
+): ResolvedBrowserBinary {
+  const isWin = process.platform === 'win32';
+  const edgePath = isWin ? findFirstExisting(getWindowsBrowserCandidates('msedge')) : null;
+  const chromePath = isWin ? findFirstExisting(getWindowsBrowserCandidates('chrome')) : null;
+  const bravePath = isWin
+    ? findFirstExisting(getWindowsBrowserCandidates('brave', customBravePath))
+    : customBravePath && fs.existsSync(customBravePath)
+      ? customBravePath
+      : null;
+
+  if (preference === 'msedge') {
+    if (edgePath) {
+      return {
+        channel: 'msedge',
+        playwrightChannel: 'msedge',
+        executablePath: edgePath,
+        signedSystemBrowser: true,
+        displayName: 'Microsoft Edge',
+      };
+    }
+    return fallbackDefaultBinary('Microsoft Edge was not found; falling back to available Playwright browser.');
+  }
+
+  if (preference === 'chrome') {
+    if (chromePath) {
+      return {
+        channel: 'chrome',
+        playwrightChannel: 'chrome',
+        executablePath: chromePath,
+        signedSystemBrowser: true,
+        displayName: 'Google Chrome',
+      };
+    }
+    return fallbackDefaultBinary('Google Chrome was not found; falling back to available Playwright browser.');
+  }
+
+  if (preference === 'chromium') {
+    return {
+      channel: 'chromium',
+      executablePath: null,
+      signedSystemBrowser: false,
+      displayName: 'Playwright Chromium',
+    };
+  }
+
+  if (preference === 'brave') {
+    if (bravePath) {
+      return {
+        channel: 'brave',
+        executablePath: bravePath,
+        signedSystemBrowser: true,
+        displayName: 'Brave Browser',
+      };
+    }
+    return fallbackDefaultBinary('Brave executable was not found; falling back to officially supported Playwright channel.');
+  }
+
+  return fallbackDefaultBinary();
+
+  function fallbackDefaultBinary(fallbackReason?: string): ResolvedBrowserBinary {
+    if (edgePath) {
+      return {
+        channel: 'msedge',
+        playwrightChannel: 'msedge',
+        executablePath: edgePath,
+        signedSystemBrowser: true,
+        displayName: 'Microsoft Edge',
+        fallbackReason,
+      };
+    }
+    if (chromePath) {
+      return {
+        channel: 'chrome',
+        playwrightChannel: 'chrome',
+        executablePath: chromePath,
+        signedSystemBrowser: true,
+        displayName: 'Google Chrome',
+        fallbackReason,
+      };
+    }
+    return {
+      channel: 'chromium',
+      executablePath: null,
+      signedSystemBrowser: false,
+      displayName: 'Playwright Chromium',
+      fallbackReason,
+    };
+  }
 }
 
 /**
@@ -62,7 +231,7 @@ export function resolveTrustedBrowserBinary(): ResolvedBrowserBinary {
  * listening sockets (which trigger Windows Firewall alerts) while keeping full Chromium sandboxing
  * and Windows security protections intact.
  */
-const SAFE_QUIET_BROWSER_ARGS: string[] = [
+export const SAFE_QUIET_BROWSER_ARGS: string[] = [
   '--disable-dev-shm-usage',
   '--no-first-run',
   '--no-default-browser-check',
@@ -96,8 +265,26 @@ export class BrowserRuntimeManager {
   constructor(
     private readonly dataDir: string,
     private readonly logger: AppLogger,
-    private readonly idleReapMs = 600_000
+    private readonly idleReapMs = 600_000,
+    private readonly settings?: SettingsService
   ) {}
+
+  async detectBrowsers(): Promise<DetectedBrowserOptionDTO[]> {
+    const appSettings = this.settings ? await this.settings.getAll().catch(() => null) : null;
+    return detectAvailableBrowsers(appSettings?.braveExecutablePath);
+  }
+
+  private async resolveCurrentBinary(): Promise<ResolvedBrowserBinary> {
+    const appSettings = this.settings ? await this.settings.getAll().catch(() => null) : null;
+    const pref = appSettings?.browserPreference ?? 'auto';
+    const bravePath = appSettings?.braveExecutablePath ?? null;
+    const resolved = resolveTrustedBrowserBinary(pref, bravePath);
+    if (resolved.fallbackReason) {
+      this.logger.warn('browser', resolved.fallbackReason, { requestedPreference: pref, resolved: resolved.channel });
+    }
+    this.resolvedBinary = resolved;
+    return resolved;
+  }
 
   private getSessionsDir(): string {
     const dir = path.join(this.dataDir, 'browser-sessions');
@@ -114,15 +301,19 @@ export class BrowserRuntimeManager {
   async isChromiumAvailable(): Promise<boolean> {
     if (this.chromiumAvailableCache !== null) return this.chromiumAvailableCache;
     try {
-      const trusted = resolveTrustedBrowserBinary();
+      const trusted = await this.resolveCurrentBinary();
       if (trusted.signedSystemBrowser && trusted.executablePath) {
-        this.resolvedBinary = trusted;
         this.chromiumAvailableCache = true;
         return true;
       }
       const { chromium } = await import('playwright');
       const exePath = chromium.executablePath();
-      this.resolvedBinary = { channel: 'chromium', executablePath: exePath || null, signedSystemBrowser: false };
+      this.resolvedBinary = {
+        channel: 'chromium',
+        executablePath: exePath || null,
+        signedSystemBrowser: false,
+        displayName: 'Playwright Chromium',
+      };
       this.chromiumAvailableCache = Boolean(exePath && fs.existsSync(exePath));
       return this.chromiumAvailableCache;
     } catch {
@@ -166,20 +357,21 @@ export class BrowserRuntimeManager {
 
     const launchPromise = (async () => {
       const { chromium } = await import('playwright');
-      const trusted = this.resolvedBinary ?? resolveTrustedBrowserBinary();
-      this.resolvedBinary = trusted;
+      const trusted = await this.resolveCurrentBinary();
       try {
         const launchOptions: Parameters<typeof chromium.launch>[0] = {
           headless: !headed,
           args: SAFE_QUIET_BROWSER_ARGS,
-          ...(trusted.channel === 'msedge' || trusted.channel === 'chrome'
-            ? { channel: trusted.channel }
-            : {}),
+          ...(trusted.playwrightChannel
+            ? { channel: trusted.playwrightChannel }
+            : trusted.channel === 'brave' && trusted.executablePath
+              ? { executablePath: trusted.executablePath }
+              : {}),
         };
         const browser = await chromium.launch(launchOptions);
         this.logger.info(
           'browser',
-          `Launched reusable ${headed ? 'headed' : 'headless'} browser (${trusted.channel}${trusted.signedSystemBrowser ? ', signed system binary' : ''}) under normal user privileges`
+          `Launched reusable ${headed ? 'headed' : 'headless'} browser (${trusted.displayName}${trusted.signedSystemBrowser ? ', signed binary' : ''}) under normal user privileges`
         );
         browser.on('disconnected', () => {
           if (headed) {

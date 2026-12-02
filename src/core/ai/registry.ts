@@ -137,7 +137,18 @@ export class AIProviderRegistry {
 
     return conns.map((c) => {
       const normalizedAuth = normalizePersistedAuthState(c.authState);
-      const effectiveStatus = (c.enabled ? c.status : 'disabled') as AIConnectionState;
+      const health = healthByConn.get(c.id) ?? null;
+      const retryMs = health?.retryAfterAt ? Date.parse(health.retryAfterAt) : NaN;
+      const cooldownExpired =
+        c.enabled &&
+        normalizedAuth === 'authenticated' &&
+        (c.status === 'offline' || c.status === 'rate_limited') &&
+        health?.circuitState !== 'closed' &&
+        Number.isFinite(retryMs) &&
+        retryMs <= Date.now();
+      const effectiveStatus = (
+        !c.enabled ? 'disabled' : cooldownExpired ? 'ready' : c.status
+      ) as AIConnectionState;
       const usageState = (c.usageState || 'unknown') as AIConnectionDTO['usageState'];
       let usageSnapshot: AIConnectionDTO['usageSnapshot'] = null;
       if (c.usageSnapshotJson) {
@@ -658,7 +669,8 @@ export class AIProviderRegistry {
     connectionId: string,
     status: AIConnectionState,
     errorMessage: string,
-    retryAfterSeconds?: number
+    retryAfterSeconds?: number,
+    options?: { transient?: boolean }
   ): Promise<void> {
     const now = new Date();
     const nowIso = now.toISOString();
@@ -669,19 +681,26 @@ export class AIProviderRegistry {
       .limit(1);
 
     const consecutiveFailures = (existing[0]?.consecutiveFailures ?? 0) + 1;
+    const isTransient = Boolean(options?.transient);
     const shouldOpenCircuit = consecutiveFailures >= 3;
+    // For single transient timeouts or rate-limit hiccups (< 3 consecutive failures),
+    // keep the connection eligible after a brief cooldown instead of flapping the entire app to "AI unavailable".
+    const persistedConnectionStatus: AIConnectionState =
+      isTransient && !shouldOpenCircuit ? 'ready' : status;
     const retryAfterAt = retryAfterSeconds
       ? new Date(now.getTime() + retryAfterSeconds * 1000).toISOString()
       : shouldOpenCircuit
-        ? new Date(now.getTime() + Math.min(300, 15 * 2 ** (consecutiveFailures - 3)) * 1000).toISOString()
-        : null;
+        ? new Date(now.getTime() + Math.min(180, 20 * 2 ** (consecutiveFailures - 3)) * 1000).toISOString()
+        : isTransient
+          ? new Date(now.getTime() + 10 * 1000).toISOString()
+          : null;
 
     await this.db
       .update(providerHealth)
       .set({
-        status,
+        status: persistedConnectionStatus,
         consecutiveFailures,
-        circuitState: shouldOpenCircuit ? 'open' : 'closed',
+        circuitState: shouldOpenCircuit ? 'open' : isTransient ? 'half_open' : 'closed',
         circuitOpenedAt: shouldOpenCircuit ? nowIso : existing[0]?.circuitOpenedAt ?? null,
         retryAfterAt,
         lastCheckedAt: nowIso,
@@ -692,7 +711,7 @@ export class AIProviderRegistry {
 
     await this.db
       .update(aiConnections)
-      .set({ status, lastError: errorMessage, updatedAt: nowIso })
+      .set({ status: persistedConnectionStatus, lastError: errorMessage, updatedAt: nowIso })
       .where(eq(aiConnections.id, connectionId));
   }
 

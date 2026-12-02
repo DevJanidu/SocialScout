@@ -287,9 +287,9 @@ export class IntelligenceRouter {
             : 6000);
     const modeOutputCap =
       mode === 'free_only'
-        ? 512
+        ? 1024
         : mode === 'economy'
-          ? 384
+          ? 512
           : mode === 'balanced'
             ? 1024
             : 2048;
@@ -297,7 +297,7 @@ export class IntelligenceRouter {
     const compressedSystem = req.systemPrompt
       ? compressPromptText(
           req.systemPrompt,
-          mode === 'free_only' || mode === 'economy' ? 700 : 1200
+          mode === 'free_only' || mode === 'economy' ? 900 : 1400
         )
       : undefined;
 
@@ -614,13 +614,17 @@ export class IntelligenceRouter {
           err instanceof AIProviderError ? err.options.retryAfterSeconds : undefined;
 
         const isInvalidResponse = err instanceof AIProviderError && err.code === 'INVALID_RESPONSE';
+        const isTransient =
+          err instanceof AIProviderError &&
+          (err.code === 'TIMEOUT' || err.code === 'RATE_LIMITED' || err.code === 'UNREACHABLE');
         if (!isInvalidResponse) {
           hadAvailabilityFailure = true;
           await this.registry.recordHealthFailure(
             candidate.id,
             mappedStatus,
             msg,
-            retryAfterSeconds
+            retryAfterSeconds,
+            { transient: isTransient }
           );
         }
         await this.usage.recordUsage({

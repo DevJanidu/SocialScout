@@ -67,6 +67,7 @@ export class SocialAccountService {
   private mapRow(row: typeof socialAccounts.$inferSelect): SocialAccountDTO {
     const platform = row.platform as SocialPlatform;
     const isZernio = row.externalProvider === 'zernio';
+    const isMeta = row.externalProvider === 'meta';
     let healthDetails: SocialAccountDTO['healthDetails'] = null;
     if (row.healthDetailsJson) {
       try {
@@ -77,7 +78,30 @@ export class SocialAccountService {
     }
 
     let supportedOperations: SocialAccountDTO['supportedOperations'];
-    if (isZernio) {
+    if (isMeta && platform === 'instagram') {
+      supportedOperations = [
+        {
+          operation: 'Publish content (Meta Instagram Graph API)',
+          support: healthDetails?.canPost === false ? 'authorization_required' : row.status === 'verified' ? 'supported' : 'authorization_required',
+          note: 'Managed directly via Meta Instagram API with Unified Login (graph.facebook.com).',
+        },
+        {
+          operation: 'Comments & 24-hour inbound DMs (Meta Webhooks + Graph API)',
+          support: row.status === 'verified' ? 'supported' : 'authorization_required',
+          note: 'Verified Meta webhooks and official Graph API replies within platform messaging rules.',
+        },
+        {
+          operation: 'Account & post insights',
+          support: healthDetails?.canFetchAnalytics === false ? 'authorization_required' : 'supported',
+          note: 'Available when instagram_manage_insights is granted.',
+        },
+        {
+          operation: 'Automated third-party prospect likes, follows, comments, or cold DMs',
+          support: 'unsupported',
+          note: 'Removed to comply with Meta Platform Terms. Open Instagram manually to act on research drafts.',
+        },
+      ];
+    } else if (isZernio) {
       supportedOperations = [
         {
           operation: 'Publish content',
@@ -133,7 +157,7 @@ export class SocialAccountService {
       username: row.username,
       displayName: row.displayName,
       profilePictureUrl: row.profilePictureUrl ?? null,
-      externalProvider: (row.externalProvider as 'zernio' | null) ?? null,
+      externalProvider: (row.externalProvider as 'meta' | 'zernio' | null) ?? null,
       externalProfileId: row.externalProfileId ?? null,
       connectionHealth: (row.connectionHealth || 'unknown') as SocialAccountDTO['connectionHealth'],
       healthDetails,

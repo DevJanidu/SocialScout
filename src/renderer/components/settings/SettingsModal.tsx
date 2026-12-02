@@ -31,20 +31,17 @@ import { ProviderGlyph } from '@renderer/components/ui/brand-icons';
 const AIProvidersPanel = lazy(() =>
   import('@renderer/components/connections/AIProvidersPanel').then((m) => ({ default: m.AIProvidersPanel }))
 );
-const SocialAccountsPanel = lazy(() =>
-  import('@renderer/components/connections/SocialAccountsPanel').then((m) => ({ default: m.SocialAccountsPanel }))
-);
-const ZernioPanel = lazy(() =>
-  import('@renderer/components/connections/ZernioPanel').then((m) => ({ default: m.ZernioPanel }))
-);
-const BrowserConnectionsPanel = lazy(() =>
-  import('@renderer/components/connections/BrowserConnectionsPanel').then((m) => ({ default: m.BrowserConnectionsPanel }))
+const MetaInstagramPanel = lazy(() =>
+  import('@renderer/components/connections/MetaInstagramPanel').then((m) => ({ default: m.MetaInstagramPanel }))
 );
 const DiscoveryProvidersPanel = lazy(() =>
   import('@renderer/components/connections/DiscoveryProvidersPanel').then((m) => ({ default: m.DiscoveryProvidersPanel }))
 );
 const DataManagementPanel = lazy(() =>
   import('@renderer/components/settings/DataManagementPanel').then((m) => ({ default: m.DataManagementPanel }))
+);
+const BrowserPreferencesPanel = lazy(() =>
+  import('@renderer/components/settings/BrowserPreferencesPanel').then((m) => ({ default: m.BrowserPreferencesPanel }))
 );
 const CampaignsPage = lazy(() =>
   import('@renderer/pages/CampaignsPage').then((m) => ({ default: m.CampaignsPage }))
@@ -73,6 +70,7 @@ const ActivityPage = lazy(() =>
 
 type CanonicalSection = 'general' | 'ai' | 'social' | 'search' | 'business' | 'automation' | 'advanced';
 type AdvancedSubTab =
+  | 'browser'
   | 'data-management'
   | 'database'
   | 'agents'
@@ -140,15 +138,15 @@ const SECTIONS: Array<{
     id: 'social',
     label: 'Social Accounts',
     title: 'Social Accounts',
-    description: 'Manage Zernio API messaging integrations and isolated Playwright browser sessions separately.',
-    keywords: 'instagram tiktok zernio playwright browser login webhook oauth account',
+    description: 'Manage your connected Instagram account.',
+    keywords: 'instagram meta oauth account connect',
     icon: Share2,
   },
   {
     id: 'search',
     label: 'Search Providers',
     title: 'Search Providers',
-    description: 'Configure Exa Lite and Tavily Basic for live Instagram and TikTok business discovery.',
+    description: 'Configure Exa Lite and Tavily Basic for Instagram business discovery.',
     keywords: 'exa tavily search discovery web provider api key',
     icon: Search,
   },
@@ -245,12 +243,6 @@ export function SettingsModal() {
     queryKey: ['inbox-prefs'],
     queryFn: () => getApi().inbox.getPreferences(),
     enabled: activeSection === 'automation',
-  });
-
-  const zernioStatusQ = useQuery({
-    queryKey: ['zernio-status'],
-    queryFn: () => getApi().zernio.getStatus(),
-    enabled: activeSection === 'social',
   });
 
   const updateSettingsMut = useMutation({
@@ -509,44 +501,9 @@ export function SettingsModal() {
               )}
 
               {activeSection === 'social' && (
-                <div className="space-y-5">
-                  <Card className="p-4 border-[var(--accent)]/30 bg-[var(--accent-soft)]">
-                    <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-                      Two Independent Connection Types per Platform
-                    </div>
-                    <p className="mt-1 text-[12.5px] text-[var(--text-secondary)]">
-                      <strong>1. Zernio Social Integration</strong> powers incoming comments, direct messages, automatic replies, and account sync.{' '}
-                      <strong>2. Playwright Browser Session</strong> powers optional browser sign-in for profile research and assisted engagement. Connecting Zernio does not automatically sign in the Playwright browser.
-                    </p>
-                  </Card>
-
-                  <Suspense fallback={<PanelLoader />}>
-                    <Card className="p-5 space-y-4">
-                      <div>
-                        <h3 className="text-[15.5px] font-semibold text-[var(--text-primary)]">
-                          1. Social Account Integration — Zernio
-                        </h3>
-                        <p className="text-[12.5px] text-[var(--text-muted)]">
-                          Official Zernio API connection for Instagram and TikTok messaging & comments.
-                        </p>
-                      </div>
-                      {!zernioStatusQ.data?.connected && <ZernioPanel />}
-                      <SocialAccountsPanel />
-                    </Card>
-
-                    <Card className="p-5 space-y-4">
-                      <div>
-                        <h3 className="text-[15.5px] font-semibold text-[var(--text-primary)]">
-                          2. Browser Session — Playwright
-                        </h3>
-                        <p className="text-[12.5px] text-[var(--text-muted)]">
-                          Isolated persistent Chromium profiles for authorized Instagram and TikTok browser sign-in.
-                        </p>
-                      </div>
-                      <BrowserConnectionsPanel />
-                    </Card>
-                  </Suspense>
-                </div>
+                <Suspense fallback={<PanelLoader />}>
+                  <MetaInstagramPanel />
+                </Suspense>
               )}
 
               {activeSection === 'search' && (
@@ -712,6 +669,7 @@ export function SettingsModal() {
                   <div className="flex flex-wrap gap-1.5">
                     {(
                       [
+                        ['browser', 'Browser Preferences'],
                         ['data-management', 'Data Management'],
                         ['database', 'Database'],
                         ['agents', 'Agents'],
@@ -739,6 +697,12 @@ export function SettingsModal() {
                       </button>
                     ))}
                   </div>
+
+                  {advSub === 'browser' && (
+                    <Suspense fallback={<PanelLoader />}>
+                      <BrowserPreferencesPanel />
+                    </Suspense>
+                  )}
 
                   {advSub === 'data-management' && (
                     <Suspense fallback={<PanelLoader />}>
@@ -783,7 +747,7 @@ export function SettingsModal() {
                     </Card>
                   )}
 
-                  {advSub !== 'data-management' && advSub !== 'database' && (
+                  {advSub !== 'browser' && advSub !== 'data-management' && advSub !== 'database' && (
                     <Suspense fallback={<PanelLoader />}>
                       {advSub === 'agents' && <AgentsPage />}
                       {advSub === 'queue' && <TaskQueuePage />}

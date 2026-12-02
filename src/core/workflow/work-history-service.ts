@@ -503,4 +503,74 @@ export class WorkHistoryService {
     fs.writeFileSync(filePath, html, 'utf8');
     return { filePath, format: 'pdf', recordCount: filtered.length };
   }
+
+  /**
+   * Deletes a single daily work session and its associated batch items & report.
+   * Preserves all Instagram connections, Inbox messages, and Potential Clients.
+   */
+  async deleteSession(sessionId: string): Promise<{ deleted: boolean }> {
+    const client = await this.dbCtx.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`DELETE FROM session_business_items WHERE session_id = $1`, [sessionId]);
+      await client.query(`DELETE FROM daily_reports WHERE session_id = $1`, [sessionId]);
+      const res = await client.query(`DELETE FROM daily_work_sessions WHERE id = $1`, [sessionId]);
+      await client.query('COMMIT');
+      return { deleted: (res.rowCount ?? 0) > 0 };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Fully deletes all work history (daily sessions, batch items, daily reports, task runs,
+   * and exported batch files) without touching Instagram connections, Inbox conversations, or Leads.
+   */
+  async clearAllHistory(): Promise<{
+    deletedSessions: number;
+    deletedReports: number;
+    deletedItems: number;
+    deletedExports: number;
+  }> {
+    const client = await this.dbCtx.pool.connect();
+    let deletedSessions = 0;
+    let deletedReports = 0;
+    let deletedItems = 0;
+    try {
+      await client.query('BEGIN');
+      deletedItems = (await client.query(`DELETE FROM session_business_items`)).rowCount ?? 0;
+      deletedReports = (await client.query(`DELETE FROM daily_reports`)).rowCount ?? 0;
+      deletedSessions = (await client.query(`DELETE FROM daily_work_sessions`)).rowCount ?? 0;
+      await client.query(`DELETE FROM task_attempts`);
+      await client.query(`DELETE FROM task_checkpoints`);
+      await client.query(`DELETE FROM task_queue`);
+      await client.query(`DELETE FROM agent_runs`);
+      await client.query(`DELETE FROM action_dedupe_ledger`);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    let deletedExports = 0;
+    const exportDir = path.join(this.dataDir, 'exports');
+    if (fs.existsSync(exportDir)) {
+      for (const entry of fs.readdirSync(exportDir)) {
+        const full = path.join(exportDir, entry);
+        try {
+          fs.rmSync(full, { recursive: true, force: true });
+          deletedExports += 1;
+        } catch {
+          // ignore locked export files
+        }
+      }
+    }
+
+    return { deletedSessions, deletedReports, deletedItems, deletedExports };
+  }
 }

@@ -1,4 +1,4 @@
-import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { clipboard, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { validateOutboundUrl } from '../core/security/url-guard';
 import { buildPlatformCapabilityMatrix } from '../core/social/capability-matrix';
@@ -487,6 +487,171 @@ export function registerIpcHandlers(
   });
   handleSafe(IPC_CHANNELS.ZERNIO_DISCONNECT, () => runtime.zernio.disconnect());
 
+  // Meta Official Instagram API with Unified Login (tokens stay strictly server-side)
+  handleSafe(IPC_CHANNELS.META_IG_GET_STATUS, () => runtime.metaInstagram.getStatus());
+  handleSafe(IPC_CHANNELS.META_IG_GET_SETTINGS, () => runtime.metaInstagram.getSettingsView());
+  handleSafe(IPC_CHANNELS.META_IG_SAVE_SETTINGS, (input: unknown) => {
+    const parsed = z
+      .object({
+        appId: z.string().trim().max(128).optional(),
+        appSecret: z
+          .string()
+          .trim()
+          .max(
+            256,
+            'Meta App Secret cannot exceed 256 characters. Copy the 32-character App Secret from Meta App Dashboard → App Settings → Basic (not an Access Token).'
+          )
+          .optional(),
+        loginConfigId: z.string().trim().max(128).optional(),
+        publicHostname: z.string().trim().max(255).optional(),
+        redirectUri: z.string().trim().max(512).optional(),
+        webhookVerifyToken: z.string().trim().max(256).optional(),
+        graphApiVersion: z.string().trim().max(32).optional(),
+        localServerPort: z.number().int().min(1024).max(65535).optional(),
+      })
+      .parse(input);
+    return runtime.metaInstagram.saveSettings(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_GENERATE_VERIFY_TOKEN, async () => {
+    const res = await runtime.metaInstagram.generateWebhookVerifyToken();
+    clipboard.writeText(res.verifyToken);
+    return { masked: res.masked, copiedToClipboard: true };
+  });
+  handleSafe(IPC_CHANNELS.META_IG_COPY_VERIFY_TOKEN, async () => {
+    const res = await runtime.metaInstagram.getWebhookVerifyTokenForCopy();
+    if (!res.verifyToken) return { copied: false };
+    clipboard.writeText(res.verifyToken);
+    return { copied: true };
+  });
+  handleSafe(IPC_CHANNELS.META_IG_TEST_LOCAL_SERVER, () => runtime.metaInstagram.testLocalServer());
+  handleSafe(IPC_CHANNELS.META_IG_TEST_PUBLIC_CALLBACK, () => runtime.metaInstagram.testPublicCallback());
+  handleSafe(IPC_CHANNELS.META_IG_RESUBSCRIBE_WEBHOOKS, (instagramAccountId?: unknown) =>
+    runtime.metaInstagram.resubscribeWebhooks({
+      instagramAccountId: z.string().min(1).optional().parse(instagramAccountId),
+    })
+  );
+  handleSafe(IPC_CHANNELS.META_IG_INSPECT_UPSTREAM, (instagramAccountId: unknown) =>
+    runtime.metaInstagram.inspectUpstreamWebhookState(z.string().min(1).optional().parse(instagramAccountId))
+  );
+  handleSafe(IPC_CHANNELS.META_IG_START_OAUTH, () => runtime.metaInstagram.startOAuth());
+  handleSafe(IPC_CHANNELS.META_IG_SELECT_ACCOUNT, (input: unknown) => {
+    const parsed = z
+      .object({
+        selectionId: z.string().min(1),
+        instagramAccountId: z.string().min(1),
+      })
+      .parse(input);
+    return runtime.metaInstagram.completeAccountSelection(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_VERIFY, (instagramAccountId: unknown) =>
+    runtime.metaInstagram.verifyConnection({
+      instagramAccountId: z.string().min(1).parse(instagramAccountId),
+    })
+  );
+  handleSafe(IPC_CHANNELS.META_IG_DISCONNECT, (input: unknown) => {
+    const parsed = z
+      .object({
+        instagramAccountId: z.string().min(1),
+        deleteLocalData: z.boolean().optional(),
+      })
+      .parse(input);
+    return runtime.metaInstagram.disconnectAccount(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_GET_INSIGHTS, (input?: unknown) => {
+    const parsed = z
+      .object({
+        instagramAccountId: z.string().min(1).optional(),
+        period: z.enum(['day', 'week', 'days_28']).optional(),
+      })
+      .optional()
+      .parse(input);
+    return runtime.metaInstagram.getAccountInsights(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_FEATURES_STATUS, () => runtime.metaInstagramFeatures.getFeatureAvailability());
+  handleSafe(IPC_CHANNELS.META_IG_POSTS_LIST, () => runtime.metaInstagramFeatures.listScheduledPosts());
+  handleSafe(IPC_CHANNELS.META_IG_POSTS_CREATE, (input: unknown) => {
+    const parsed = z
+      .object({
+        mediaType: z.enum(['IMAGE', 'VIDEO', 'REELS', 'CAROUSEL', 'STORIES']),
+        mediaUrls: z.array(z.string().min(1)).min(1).max(10),
+        caption: z.string().max(2200).nullable().optional(),
+        scheduledFor: z.string().nullable().optional(),
+        publishNow: z.boolean().optional(),
+      })
+      .parse(input);
+    return runtime.metaInstagramFeatures.createOrSchedulePost(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_POSTS_EXECUTE, (id: unknown) =>
+    runtime.metaInstagramFeatures.executeScheduledPost(z.string().min(1).parse(id))
+  );
+  handleSafe(IPC_CHANNELS.META_IG_POSTS_CANCEL, (id: unknown) =>
+    runtime.metaInstagramFeatures.cancelScheduledPost(z.string().min(1).parse(id))
+  );
+  handleSafe(IPC_CHANNELS.META_IG_COMMENT_HIDE, (input: unknown) => {
+    const parsed = z.object({ commentId: z.string().min(1), hide: z.boolean() }).parse(input);
+    return runtime.metaInstagramFeatures.setCommentHidden(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_COMMENT_DELETE, (commentId: unknown) =>
+    runtime.metaInstagramFeatures.deleteComment({ commentId: z.string().min(1).parse(commentId) })
+  );
+  handleSafe(IPC_CHANNELS.META_IG_MENTIONS_LIST, (refresh?: unknown) =>
+    runtime.metaInstagramFeatures.listMentions({ refresh: z.boolean().optional().parse(refresh) })
+  );
+  handleSafe(IPC_CHANNELS.META_IG_RULES_LIST, () => runtime.metaInstagramFeatures.listCommentDmRules());
+  handleSafe(IPC_CHANNELS.META_IG_RULES_CREATE, (input: unknown) => {
+    const parsed = z
+      .object({
+        name: z.string().min(1).max(120),
+        mediaId: z.string().max(120).nullable().optional(),
+        keyword: z.string().min(1).max(80),
+        matchMode: z.enum(['contains', 'exact']).optional(),
+        replyMessage: z.string().min(1).max(1000),
+      })
+      .parse(input);
+    return runtime.metaInstagramFeatures.createCommentDmRule(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_RULES_TOGGLE, (id: unknown, enabled: unknown) =>
+    runtime.metaInstagramFeatures.toggleCommentDmRule(z.string().min(1).parse(id), z.boolean().parse(enabled))
+  );
+  handleSafe(IPC_CHANNELS.META_IG_RULES_DELETE, (id: unknown) =>
+    runtime.metaInstagramFeatures.deleteCommentDmRule(z.string().min(1).parse(id))
+  );
+  handleSafe(IPC_CHANNELS.META_IG_DM_ELIGIBILITY, (input: unknown) => {
+    const parsed = z
+      .object({ recipientIgsid: z.string().min(1), lastInboundAt: z.string().nullable() })
+      .parse(input);
+    return runtime.metaInstagramFeatures.checkDmFollowUpEligibility(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_FULL_ANALYTICS, (input?: unknown) => {
+    const parsed = z
+      .object({
+        period: z.enum(['day', 'week', 'days_28']).optional(),
+        demographicBreakdown: z.enum(['country', 'city', 'age', 'gender']).optional(),
+      })
+      .optional()
+      .parse(input);
+    return runtime.metaInstagramFeatures.getFullAnalytics(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_BIZ_DISCOVERY, (username: unknown) =>
+    runtime.metaInstagramFeatures.lookupBusinessDiscovery({ username: z.string().min(1).max(60).parse(username) })
+  );
+  handleSafe(IPC_CHANNELS.META_IG_BIZ_DISCOVERY_SAVE, (input: unknown) => {
+    const parsed = z
+      .object({
+        leadId: z.string().min(1),
+        profile: z.any(),
+      })
+      .parse(input);
+    return runtime.metaInstagramFeatures.saveBusinessDiscoveryToLead(parsed);
+  });
+  handleSafe(IPC_CHANNELS.META_IG_HASHTAG_QUOTA, () => runtime.metaInstagramFeatures.getHashtagQuota());
+  handleSafe(IPC_CHANNELS.META_IG_HASHTAG_SEARCH, (input: unknown) => {
+    const parsed = z
+      .object({ hashtag: z.string().min(1).max(60), tab: z.enum(['recent', 'top']).optional() })
+      .parse(input);
+    return runtime.metaInstagramFeatures.searchHashtag(parsed);
+  });
+
   // Work History & Batch Exports
   handleSafe(IPC_CHANNELS.WORK_HISTORY_LIST, (limit?: unknown) =>
     runtime.workHistory.listBatches(z.number().int().min(1).max(200).optional().parse(limit))
@@ -504,6 +669,13 @@ export function registerIpcHandlers(
       .parse(input);
     return runtime.workHistory.exportBatch(parsed);
   });
+  handleSafe(IPC_CHANNELS.WORK_HISTORY_DELETE_SESSION, (sessionId: unknown) =>
+    runtime.workHistory.deleteSession(z.string().min(1).parse(sessionId))
+  );
+  handleSafe(IPC_CHANNELS.WORK_HISTORY_CLEAR_ALL, async () => {
+    await runtime.workSession.endDay().catch(() => undefined);
+    return runtime.workHistory.clearAllHistory();
+  });
 
   // Unified Inbox, Zernio Communication & Business Knowledge Base
   handleSafe(IPC_CHANNELS.INBOX_OVERVIEW, () => runtime.unifiedInbox.getOverviewStats());
@@ -519,11 +691,19 @@ export function registerIpcHandlers(
       conversationId: z.string().min(1),
       replyText: z.string().min(1).max(4000),
       replyToCommentId: z.string().optional(),
+      retryMessageId: z.string().optional(),
     }).parse(input);
     return runtime.unifiedInbox.sendReply(parsed);
   });
   handleSafe(IPC_CHANNELS.INBOX_UPDATE_CONV, (id: unknown, patch: unknown) =>
     runtime.unifiedInbox.updateConversation(z.string().min(1).parse(id), z.record(z.string(), z.unknown()).parse(patch) as never)
+  );
+  handleSafe(IPC_CHANNELS.INBOX_DELETE_CONV, (id: unknown, options?: unknown) => {
+    const parsedOpts = z.object({ ignoreFutureMessages: z.boolean().optional() }).optional().parse(options);
+    return runtime.unifiedInbox.deleteConversation(z.string().min(1).parse(id), parsedOpts);
+  });
+  handleSafe(IPC_CHANNELS.INBOX_REFRESH_IDENTITY, (conversationId: unknown) =>
+    runtime.unifiedInbox.refreshConversationIdentity(z.string().min(1).parse(conversationId))
   );
   handleSafe(IPC_CHANNELS.INBOX_REGENERATE_DRAFT, (conversationId: unknown) =>
     runtime.unifiedInbox.regenerateDraft(z.string().min(1).parse(conversationId))
@@ -544,6 +724,14 @@ export function registerIpcHandlers(
     runtime.unifiedInbox.updateKnowledgeBase(z.record(z.string(), z.unknown()).parse(patch) as never)
   );
 
+  // Push live inbox events to the renderer so new messages/replies appear immediately without manual refresh
+  runtime.unifiedInbox.onEvent((ev) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.INBOX_EVENT, ev);
+    }
+  });
+
   // Browser Account Connections (Headed Official Login + Persistent Isolated Profiles)
   handleSafe(IPC_CHANNELS.BROWSER_CONN_LIST, () => runtime.browserConnections.listConnections());
   handleSafe(IPC_CHANNELS.BROWSER_CONN_CONNECT, (platform: unknown) =>
@@ -561,23 +749,32 @@ export function registerIpcHandlers(
   handleSafe(IPC_CHANNELS.BROWSER_CONN_DISCONNECT, (platform: unknown) =>
     runtime.browserConnections.disconnectPlatform(z.enum(['instagram', 'tiktok']).parse(platform))
   );
+  handleSafe(IPC_CHANNELS.BROWSER_CONN_DETECT, () => runtime.browserManager.detectBrowsers());
+  handleSafe(IPC_CHANNELS.BROWSER_CONN_OPEN_VERIFY, (platform: unknown) =>
+    runtime.browserConnections.openBrowserForVerification(z.enum(['instagram', 'tiktok']).parse(platform))
+  );
+  handleSafe(IPC_CHANNELS.BROWSER_CONN_VERIFY_RESUME, (platform: unknown) =>
+    runtime.browserConnections.verifyAndResumePlatform(z.enum(['instagram', 'tiktok']).parse(platform))
+  );
 
   // Engagement Queues & Relationship Pipeline
   handleSafe(IPC_CHANNELS.REL_QUEUE_LIST, (filter?: unknown) => {
     const parsed = z
       .object({
         platform: z.enum(['instagram', 'tiktok']).optional(),
-        actionType: z.enum(['like', 'comment', 'outreach']).optional(),
+        actionType: z.enum(['like', 'comment', 'outreach', 'profile_review']).optional(),
         status: z.string().max(30).optional(),
+        workflowState: z.string().max(40).optional(),
       })
       .optional()
       .parse(filter);
     return runtime.relationships.listQueue(parsed);
   });
-  handleSafe(IPC_CHANNELS.REL_QUEUE_CONFIRM, (id: unknown, editedText?: unknown) =>
+  handleSafe(IPC_CHANNELS.REL_QUEUE_CONFIRM, (id: unknown, editedText?: unknown, confirmationSource?: unknown) =>
     runtime.relationships.confirmQueueItem(
       z.string().min(1).parse(id),
-      z.string().max(4000).optional().parse(editedText)
+      z.string().max(4000).optional().parse(editedText),
+      z.enum(['platform_verified', 'user_confirmed', 'review_only']).optional().parse(confirmationSource)
     )
   );
   handleSafe(IPC_CHANNELS.REL_QUEUE_SKIP, (id: unknown) =>
@@ -605,8 +802,21 @@ export function registerIpcHandlers(
   );
   handleSafe(IPC_CHANNELS.REL_BACKFILL_QUEUE, (limit?: unknown) =>
     runtime.relationships.prepareQueueForQualifiedLeads(
-      limit !== undefined ? z.number().int().min(1).max(100).parse(limit) : 30
+      limit !== undefined ? z.number().int().min(1).max(100).parse(limit) : 20
     )
+  );
+  handleSafe(IPC_CHANNELS.REL_RESEARCH_BUSINESS, (input: unknown) => {
+    const parsed = z
+      .object({
+        businessId: z.string().min(1),
+        platform: z.enum(['instagram', 'tiktok']),
+        forceRefresh: z.boolean().optional(),
+      })
+      .parse(input);
+    return runtime.relationships.prepareEngagementForBusiness(parsed);
+  });
+  handleSafe(IPC_CHANNELS.REL_REGENERATE_COMMENT, (id: unknown) =>
+    runtime.relationships.regenerateCommentForItem(z.string().min(1).parse(id))
   );
 
   // Data Management & Safe Workspace / Factory Reset

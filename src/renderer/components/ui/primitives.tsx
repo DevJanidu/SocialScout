@@ -243,20 +243,88 @@ export function Input({
   );
 }
 
-export function Textarea({
-  className,
-  ...props
-}: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return (
-    <textarea
-      className={cn(
-        'w-full rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 focus:border-[var(--accent)] focus:outline-none',
-        className
-      )}
-      {...props}
-    />
-  );
+export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  autoResize?: boolean;
 }
+
+export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
+  ({ className, autoResize = true, onInput, style, ...props }, forwardedRef) => {
+    const innerRef = React.useRef<HTMLTextAreaElement | null>(null);
+
+    const setRef = React.useCallback(
+      (node: HTMLTextAreaElement | null) => {
+        innerRef.current = node;
+        if (typeof forwardedRef === 'function') {
+          forwardedRef(node);
+        } else if (forwardedRef) {
+          forwardedRef.current = node;
+        }
+      },
+      [forwardedRef]
+    );
+
+    const resize = React.useCallback(() => {
+      const el = innerRef.current;
+      if (!el || !autoResize) return;
+
+      const computed = window.getComputedStyle(el);
+      const borderY =
+        (parseFloat(computed.borderTopWidth) || 0) +
+        (parseFloat(computed.borderBottomWidth) || 0);
+      const maxHeight =
+        computed.maxHeight && computed.maxHeight !== 'none'
+          ? parseFloat(computed.maxHeight)
+          : Number.POSITIVE_INFINITY;
+
+      el.style.height = 'auto';
+      const contentHeight = el.scrollHeight + borderY;
+      if (contentHeight > maxHeight) {
+        el.style.height = `${maxHeight}px`;
+        el.style.overflowY = 'auto';
+      } else {
+        el.style.height = `${contentHeight}px`;
+        el.style.overflowY = 'hidden';
+      }
+    }, [autoResize]);
+
+    React.useLayoutEffect(() => {
+      resize();
+    }, [resize, props.value, props.defaultValue, props.rows]);
+
+    React.useEffect(() => {
+      const el = innerRef.current;
+      if (!el || !autoResize || typeof ResizeObserver === 'undefined') return;
+
+      let lastWidth = el.clientWidth;
+      const observer = new ResizeObserver(() => {
+        if (el.clientWidth !== lastWidth) {
+          lastWidth = el.clientWidth;
+          resize();
+        }
+      });
+      observer.observe(el);
+      return () => observer.disconnect();
+    }, [autoResize, resize]);
+
+    return (
+      <textarea
+        ref={setRef}
+        style={style}
+        onInput={(e) => {
+          resize();
+          onInput?.(e);
+        }}
+        className={cn(
+          'block w-full rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3.5 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 focus:border-[var(--accent)] focus:outline-none',
+          autoResize && 'resize-none overflow-hidden',
+          className
+        )}
+        {...props}
+      />
+    );
+  }
+);
+Textarea.displayName = 'Textarea';
 
 export function Select({
   className,

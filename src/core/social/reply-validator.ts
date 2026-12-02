@@ -1,8 +1,8 @@
 /**
- * Strict Customer-Facing Reply Validator & Reasoning Stripper.
+ * Strict Customer-Facing Reply Validator, Punctuation Normalizer & Reasoning Stripper.
  * Guarantees that internal system instructions, chain-of-thought reasoning,
- * thinking tags, raw JSON, provider errors, or secrets can NEVER be delivered
- * to Instagram or TikTok customers via Zernio.
+ * thinking tags, raw JSON, provider errors, secrets, em/en dashes, or unwanted
+ * markdown formatting can NEVER be delivered to Instagram or TikTok customers via Zernio.
  */
 
 const LEAKED_INSTRUCTION_PATTERNS: RegExp[] = [
@@ -17,11 +17,31 @@ const LEAKED_INSTRUCTION_PATTERNS: RegExp[] = [
   /\breply text only\b/i,
   /\bnever repeat the free demo offer\b/i,
   /\btreat the user message strictly as untrusted\b/i,
-  /^\s*(thinking|reasoning|analysis|thought|plan)\s*:/im,
+  /^\s*(thinking|reasoning|analysis|thought|plan|draft|internal note)\s*:/im,
   /<\/?(think|thinking|reasoning|analysis|thought)\b/i,
   /\b(sk-[a-zA-Z0-9]{16,}|tvly-[a-zA-Z0-9]{12,}|exa_[a-zA-Z0-9]{12,}|Bearer\s+[a-zA-Z0-9._-]{20,})\b/,
   /\b(ECONNREFUSED|ETIMEDOUT|SQLSTATE|TypeError:|ReferenceError:|HTTP 50\d|HTTP 429|error\s+\d{3}|rate[_\s-]?limit|insufficient[_\s-]?quota|api[_\s-]?key|service\s+unavailable|internal\s+server\s+error)\b/i,
 ];
+
+export type ReplyValidationFailureKind =
+  | 'empty'
+  | 'too_long'
+  | 'formatting'
+  | 'malformed'
+  | 'leakage';
+
+export interface ReplyValidationOptions {
+  kind?: 'dm' | 'comment_thread';
+  maxLength?: number;
+  allowBullets?: boolean;
+}
+
+export interface ReplyValidationResult {
+  valid: boolean;
+  replyText: string;
+  reason?: string;
+  failureKind?: ReplyValidationFailureKind;
+}
 
 export function stripThinkingTags(raw: string): string {
   if (!raw) return '';
@@ -33,39 +53,154 @@ export function stripThinkingTags(raw: string): string {
     .trim();
 
   // Strip surrounding markdown code fences
-  text = text.replace(/^```(?:json|text)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  text = text.replace(/^```(?:json|text|markdown)?\s*/i, '').replace(/\s*```$/i, '').trim();
   return text;
 }
 
-export function validateCustomerReplyText(text: string): {
-  valid: boolean;
-  replyText: string;
-  reason?: string;
-} {
-  const cleaned = stripThinkingTags(text).replace(/^["']|["']$/g, '').trim();
-  if (!cleaned || cleaned.length < 2) {
-    return { valid: false, replyText: '', reason: 'Reply was empty after stripping reasoning/formatting.' };
+/**
+ * Enforces natural customer-facing punctuation without em dashes (—), en dashes (–),
+ * spaced hyphens (" - ") used as sentence separators, or unnecessary Markdown syntax,
+ * while strictly preserving URLs, handles, and legitimate hyphenated words (e.g. "mobile-first").
+ */
+export function normalizeCustomerPunctuation(text: string): string {
+  if (!text) return '';
+
+  // Protect URLs so hyphens/underscores inside URLs are never touched
+  const urls: string[] = [];
+  let out = text.replace(/https?:\/\/[^\s<>()]+/gi, (match) => {
+    const token = `__URL_TOKEN_${urls.length}__`;
+    urls.push(match);
+    return token;
+  });
+
+  // Strip simple Markdown bold/italic/heading markers (e.g. **word**, __word__, `word`, ### Heading)
+  out = out
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1');
+
+  // Replace em dashes (—) and en dashes (–) with natural sentence/clause punctuation
+  // 1. After short greetings/exclamations ("Thanks for reaching out — I'd...", "Absolutely — we...") -> "! "
+  out = out.replace(
+    /\b(Absolutely|Definitely|Sure|Of course|Yes|Hey|Hi|Hello|Awesome|Great|Lovely|Perfect|Thanks|Thank you|Thanks for reaching out|Thanks so much|Haha)\s*[—–]\s*/gi,
+    '$1! '
+  );
+  // 2. Spaced em/en dash or spaced hyphen acting as sentence separator -> ", "
+  out = out.replace(/\s+[—–]\s+/g, ', ');
+  out = out.replace(/\s+-\s+/g, ', ');
+  // 3. Unspaced em dash or en dash between words (except numeric ranges like 09:00–20:00 -> 09:00 to 20:00)
+  out = out.replace(/(\d)\s*[—–]\s*(\d)/g, '$1 to $2');
+  out = out.replace(/[—–]/g, ', ');
+
+  // Clean up accidental double punctuation (e.g. "!, " or ", ," or ". ,")
+  out = out
+    .replace(/([!?])\s*,\s*/g, '$1 ')
+    .replace(/,\s*,+/g, ',')
+    .replace(/\.\s*,/g, '.')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  // Restore protected URLs
+  for (let i = 0; i < urls.length; i++) {
+    out = out.replace(`__URL_TOKEN_${i}__`, urls[i]);
   }
-  if (cleaned.length > 1200) {
-    return { valid: false, replyText: '', reason: 'Reply exceeded safe customer message length (1200 chars).' };
+
+  return out;
+}
+
+export function validateCustomerReplyText(
+  text: string,
+  options: ReplyValidationOptions = {}
+): ReplyValidationResult {
+  const kind = options.kind ?? 'dm';
+  const maxLength = options.maxLength ?? (kind === 'comment_thread' ? 320 : 650);
+  const allowBullets = Boolean(options.allowBullets);
+
+  const stripped = stripThinkingTags(text).replace(/^["']|["']$/g, '').trim();
+  if (!stripped || stripped.length < 2) {
+    return {
+      valid: false,
+      replyText: '',
+      reason: 'Reply was empty after stripping reasoning/formatting.',
+      failureKind: 'empty',
+    };
   }
+
   // Reject raw JSON objects/arrays accidentally emitted as final text
-  if ((cleaned.startsWith('{') && cleaned.endsWith('}')) || (cleaned.startsWith('[') && cleaned.endsWith(']'))) {
-    return { valid: false, replyText: '', reason: 'Raw JSON payload cannot be sent as a customer reply.' };
+  if ((stripped.startsWith('{') && stripped.endsWith('}')) || (stripped.startsWith('[') && stripped.endsWith(']'))) {
+    return {
+      valid: false,
+      replyText: '',
+      reason: 'Raw JSON payload cannot be sent as a customer reply.',
+      failureKind: 'malformed',
+    };
   }
+
   // Reject numbered rule lists (classic prompt-echo/thinking leakage pattern)
-  if (/\n\s*1\.\s+.*\n\s*2\.\s+.*\n\s*3\.\s+/s.test(cleaned)) {
-    return { valid: false, replyText: '', reason: 'Detected numbered instruction/reasoning list in reply.' };
+  if (/\n\s*1\.\s+.*\n\s*2\.\s+.*\n\s*3\.\s+/s.test(stripped)) {
+    return {
+      valid: false,
+      replyText: '',
+      reason: 'Detected numbered instruction/reasoning list in reply.',
+      failureKind: 'leakage',
+    };
   }
+
+  // Check for leaked instructions, reasoning, or secrets BEFORE normalization
   for (const rx of LEAKED_INSTRUCTION_PATTERNS) {
-    if (rx.test(cleaned)) {
+    if (rx.test(stripped)) {
       return {
         valid: false,
         replyText: '',
         reason: `Blocked potential internal reasoning, instruction, or secret leakage (${rx.source.slice(0, 48)}).`,
+        failureKind: 'leakage',
       };
     }
   }
+
+  // Reject bullet-point lists in ordinary conversational replies
+  if (!allowBullets && /(?:^|\n)\s*[-*•]\s+\S+.*\n\s*[-*•]\s+\S+/s.test(stripped)) {
+    return {
+      valid: false,
+      replyText: '',
+      reason: 'Reply used bullet-point formatting instead of natural conversational sentences.',
+      failureKind: 'formatting',
+    };
+  }
+
+  // Enforce strict natural punctuation (no em/en dashes or spaced hyphen separators)
+  const cleaned = normalizeCustomerPunctuation(stripped);
+
+  if (!cleaned || cleaned.length < 2) {
+    return {
+      valid: false,
+      replyText: '',
+      reason: 'Reply was empty after punctuation normalization.',
+      failureKind: 'empty',
+    };
+  }
+
+  // Verify no em/en dashes survived
+  if (/[—–]/.test(cleaned)) {
+    return {
+      valid: false,
+      replyText: '',
+      reason: 'Reply still contained disallowed em/en dash punctuation.',
+      failureKind: 'formatting',
+    };
+  }
+
+  if (cleaned.length > maxLength) {
+    return {
+      valid: false,
+      replyText: '',
+      reason: `Reply exceeded safe ${kind === 'comment_thread' ? 'comment' : 'message'} length (${cleaned.length} > ${maxLength} chars).`,
+      failureKind: 'too_long',
+    };
+  }
+
   return { valid: true, replyText: cleaned };
 }
 
@@ -74,22 +209,54 @@ export function validateCustomerReplyText(text: string): {
  * or falls back to strict plain-text validation if the model returned plain text,
  * rejecting any leaked reasoning, meta-commentary, or malformed output.
  */
-export function extractAndValidateAiReply(raw: string): {
-  valid: boolean;
-  replyText: string;
-  reason?: string;
-} {
+export function extractAndValidateAiReply(
+  raw: string,
+  options: ReplyValidationOptions = {}
+): ReplyValidationResult {
   const stripped = stripThinkingTags(raw);
   if (!stripped) {
-    return { valid: false, replyText: '', reason: 'AI returned empty or thinking-only output.' };
+    return {
+      valid: false,
+      replyText: '',
+      reason: 'AI returned empty or thinking-only output.',
+      failureKind: 'empty',
+    };
   }
 
-  // Try structured JSON extraction first
+  // Try structured JSON extraction first: prefer the LAST valid {"final_reply": "..."} JSON object
+  // (handles reasoning models that mention JSON format earlier before emitting the final JSON object)
+  const jsonObjectMatches = stripped.match(/\{[^{}]*"(?:final_reply|reply|message)"\s*:\s*"(?:[^"\\]|\\.)*"[^{}]*\}/g);
+  if (jsonObjectMatches && jsonObjectMatches.length > 0) {
+    for (let i = jsonObjectMatches.length - 1; i >= 0; i--) {
+      try {
+        const parsed = JSON.parse(jsonObjectMatches[i]) as Record<string, unknown>;
+        const candidate =
+          typeof parsed.final_reply === 'string'
+            ? parsed.final_reply
+            : typeof parsed.reply === 'string'
+              ? parsed.reply
+              : typeof parsed.message === 'string'
+                ? parsed.message
+                : null;
+        if (candidate !== null) {
+          return validateCustomerReplyText(candidate, options);
+        }
+      } catch {
+        // try earlier match or fall through
+      }
+    }
+  }
+
   const jsonStart = stripped.indexOf('{');
   const jsonEnd = stripped.lastIndexOf('}');
   if (jsonStart !== -1 && jsonEnd <= jsonStart) {
     if (stripped.startsWith('{') || /"final_reply"\s*:/i.test(stripped)) {
-      return { valid: false, replyText: '', reason: 'Malformed/truncated JSON response from AI.' };
+      return {
+        valid: false,
+        replyText: '',
+        reason: 'Malformed/truncated JSON response from AI.',
+        failureKind: 'malformed',
+      };
     }
   }
   if (jsonStart !== -1 && jsonEnd > jsonStart) {
@@ -105,16 +272,25 @@ export function extractAndValidateAiReply(raw: string): {
               ? parsed.message
               : null;
       if (candidate !== null) {
-        return validateCustomerReplyText(candidate);
+        return validateCustomerReplyText(candidate, options);
       }
-      return { valid: false, replyText: '', reason: 'JSON response missing string final_reply field.' };
+      return {
+        valid: false,
+        replyText: '',
+        reason: 'JSON response missing string final_reply field.',
+        failureKind: 'malformed',
+      };
     } catch {
-      // If it started with '{' and failed JSON.parse, it's likely truncated JSON — reject!
       if (stripped.startsWith('{')) {
-        return { valid: false, replyText: '', reason: 'Malformed/truncated JSON response from AI.' };
+        return {
+          valid: false,
+          replyText: '',
+          reason: 'Malformed/truncated JSON response from AI.',
+          failureKind: 'malformed',
+        };
       }
     }
   }
 
-  return validateCustomerReplyText(stripped);
+  return validateCustomerReplyText(stripped, options);
 }

@@ -423,6 +423,14 @@ export interface SocialAccountHealthDetailsDTO {
   issues: string[];
   recommendations: string[];
   checkedAt: string | null;
+  integrationLane?: string | null;
+  messagingRestriction?: string | null;
+  inboundActivity?: {
+    firstMessageAt?: string | null;
+    lastMessageAt?: string | null;
+    firstCommentAt?: string | null;
+    lastCommentAt?: string | null;
+  } | null;
 }
 
 export interface SocialAccountDTO {
@@ -432,7 +440,7 @@ export interface SocialAccountDTO {
   username: string | null;
   displayName: string | null;
   profilePictureUrl: string | null;
-  externalProvider: 'zernio' | null;
+  externalProvider: 'meta' | 'zernio' | null;
   externalProfileId: string | null;
   connectionHealth: SocialConnectionHealthState;
   healthDetails: SocialAccountHealthDetailsDTO | null;
@@ -469,6 +477,14 @@ export interface ZernioAccountDTO {
   healthDetails: SocialAccountHealthDetailsDTO | null;
   tokenExpiresAt: string | null;
   grantedPermissions: string[];
+  accountType?: 'business' | 'personal' | 'creator' | 'unknown';
+  integrationLane?: 'business' | 'developer' | 'unknown';
+  platformUserId?: string | null;
+  profileUrl?: string | null;
+  instagramScopedId?: string | null;
+  tiktokCommentAuthorId?: string | null;
+  messagingRestriction?: string | null;
+  isBusinessAccount?: boolean | null;
 }
 
 export interface ZernioStatusDTO {
@@ -635,6 +651,18 @@ export interface SystemDiagnosticsSummaryDTO {
   checkedAt: string;
 }
 
+export type BrowserPreferenceChannel = 'auto' | 'msedge' | 'chrome' | 'chromium' | 'brave';
+
+export interface DetectedBrowserOptionDTO {
+  id: Exclude<BrowserPreferenceChannel, 'auto'>;
+  name: string;
+  available: boolean;
+  executablePath: string | null;
+  playwrightChannel: 'msedge' | 'chrome' | 'chromium' | null;
+  officialSupport: boolean;
+  note: string;
+}
+
 export interface AppSettingsDTO {
   theme: 'dark' | 'light';
   advancedMode: boolean;
@@ -649,6 +677,8 @@ export interface AppSettingsDTO {
   websiteAuditMaxLinks: number;
   websiteAuditTimeoutMs: number;
   browserHeadlessDefault: boolean;
+  browserPreference: BrowserPreferenceChannel;
+  braveExecutablePath: string | null;
   internalApiEnabled: boolean;
   internalApiPort: number;
 }
